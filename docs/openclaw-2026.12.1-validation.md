@@ -1,4 +1,4 @@
-# Decode 0.8.5 / OpenClaw 2026.12.1 test candidate
+# Decode 0.9.0 / OpenClaw 2026.12.1 test candidate
 
 Scope: isolated Railway test service only. Production promotion is separate.
 
