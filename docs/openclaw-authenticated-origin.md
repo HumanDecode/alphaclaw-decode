@@ -1,4 +1,4 @@
-> Historical 0.8.4 patch record. Decode 0.8.5 tests stock 12.1; see openclaw-2026.12.1-validation.md. Production on 0.8.4 still uses this artifact.
+> Historical 0.8.4 patch record. Decode 0.9.0 tests stock 12.1; see openclaw-2026.12.1-validation.md. Production on 0.8.4 still uses this artifact.
 
 # OpenClaw authenticated cron origin patch
 

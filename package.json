@@ -1,7 +1,7 @@
 {
   "name": "@chrysb/alphaclaw",
   "version": "0.9.37",
-  "decodeVersion": "0.8.5",
+  "decodeVersion": "0.9.0",
   "publishConfig": {
     "access": "public"
   },
