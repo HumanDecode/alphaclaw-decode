@@ -32,3 +32,8 @@ it("refuses links and ambiguous roots", () => {
   expect(readCoreFile(root, [...agents, { id: "copy", workspace: path.join(root, "workspace") }],
     "main", "IDENTITY.md").status).toBe(403);
 });
+it("resolves portable workspace paths inside the managed root only", () => {
+  const get = (workspace) => readCoreFile(root, [{ id: "two", workspace }], "two", "IDENTITY.md");
+  expect(get("~/.openclaw/workspace-two").content).toBe("workspace-two");
+  expect(get("~/.openclaw/../other").status).toBe(403);
+});
