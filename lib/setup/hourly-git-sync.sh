@@ -4,23 +4,15 @@ set -euo pipefail
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$REPO"
 
-# Load persisted env vars when running under cron's minimal environment.
-if [[ -f "$REPO/.env" ]]; then
-  set -a
-  # shellcheck disable=SC1091
-  source "$REPO/.env"
-  set +a
-fi
-
 if [[ -f "$REPO/cron/system-sync.json" ]]; then
   if node - "$REPO/cron/system-sync.json" <<'NODE'
 const fs = require('fs');
 const file = process.argv[2];
 try {
   const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-  process.exit(config && config.enabled === false ? 0 : 1);
+  process.exit(config?.enabled === true ? 1 : 0);
 } catch {
-  process.exit(1);
+  process.exit(0);
 }
 NODE
   then
@@ -126,4 +118,23 @@ if [[ -z "${alphaclaw_cmd:-}" ]]; then
   echo "hourly-git-sync: alphaclaw CLI not found in PATH or known install paths" >&2
   exit 127
 fi
-"$alphaclaw_cmd" git-sync -m "$msg"
+exec node - "$REPO/.env" "$alphaclaw_cmd" "$msg" <<'NODE'
+const fs = require("node:fs");
+const { parseEnv } = require("node:util");
+const { spawnSync } = require("node:child_process");
+const [, , file, cmd, message] = process.argv;
+const env = { ...process.env };
+try {
+  if (fs.existsSync(file)) {
+    const values = parseEnv(fs.readFileSync(file, "utf8"));
+    for (const key of ["GITHUB_TOKEN", "GITHUB_WORKSPACE_REPO"]) {
+      if (Object.hasOwn(values, key)) env[key] = values[key];
+    }
+  }
+} catch {
+  console.error("hourly-git-sync: cannot read sync settings");
+  process.exit(1);
+}
+const result = spawnSync(cmd, ["git-sync", "-m", message], { env, stdio: "inherit" });
+process.exit(result.status ?? 1);
+NODE
