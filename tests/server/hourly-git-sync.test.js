@@ -72,4 +72,18 @@ describe("hourly-git-sync managed script", () => {
 
     expect(fs.readFileSync(markerPath, "utf8")).toContain("git-sync -m Auto-commit hourly sync");
   });
+
+  it("passes only literal sync settings from dotenv", () => {
+    const script = installScript();
+    const token = "$(touch unsafe) literal";
+    fs.writeFileSync(path.join(tmpDir, ".env"),
+      'GITHUB_TOKEN="' + token + '"\nGITHUB_WORKSPACE_REPO=example/test\nUNRELATED_KEY=no\n');
+    fs.writeFileSync(path.join(tmpDir, "alphaclaw"),
+      '#!/bin/bash\nprintf "%s" "$GITHUB_TOKEN:$GITHUB_WORKSPACE_REPO:$UNRELATED_KEY"', { mode: 0o755 });
+    const output = execFileSync("bash", [script], {
+      cwd: tmpDir, encoding: "utf8", env: { PATH: tmpDir + ":" + process.env.PATH },
+    });
+    expect(output).toBe(token + ":example/test:");
+    expect(fs.existsSync(path.join(tmpDir, "unsafe"))).toBe(false);
+  });
 });
