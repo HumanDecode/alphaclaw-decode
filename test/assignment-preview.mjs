@@ -1,0 +1,13 @@
+import assert from 'node:assert/strict';
+import {demo} from '../lib/public/js/components/assignment-demo.mjs';
+const data=new Map(),store={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v)};
+let d=demo(store);
+const id=(c,p)=>d.list(c,p)[0].id,hd='Human Decode',fb='Full Beaker';
+const prior=d.list(hd,'Anthropic'); d.add(hd,'Anthropic','Setup token');
+assert(prior.every(x=>d.list(hd,'Anthropic').some(y=>y.id===x.id)));assert.equal(d.list(hd,'Anthropic').length,prior.length+1);
+d.save('main','Anthropic','Claude Opus',prior[0].id);
+d.save('main','OpenAI','GPT-5',id(hd,'OpenAI'));
+d.save('luxo','Gemini','Gemini Pro',id(fb,'Gemini'));
+assert.throws(()=>d.save('main','Gemini','Gemini Pro',id(fb,'Gemini')));
+assert.throws(()=>d.save('main','OpenAI','Claude Opus',id(hd,'OpenAI')));
+d=demo(store);assert.equal(d.get('main').active,'OpenAI');assert.equal(d.get('main').choices.Anthropic.id,prior[0].id);assert.equal(d.get('luxo').choices.Gemini.id,id(fb,'Gemini'));
