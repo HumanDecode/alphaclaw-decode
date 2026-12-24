@@ -11,3 +11,8 @@ d.save('luxo','Gemini','Gemini Pro',id(fb,'Gemini'));
 assert.throws(()=>d.save('main','Gemini','Gemini Pro',id(fb,'Gemini')));
 assert.throws(()=>d.save('main','OpenAI','Claude Opus',id(hd,'OpenAI')));
 d=demo(store);assert.equal(d.get('main').active,'OpenAI');assert.equal(d.get('main').choices.Anthropic.id,prior[0].id);assert.equal(d.get('luxo').choices.Gemini.id,id(fb,'Gemini'));
+import {savePair} from '../lib/public/js/components/assignment-demo.mjs';
+const ids=c=>Object.fromEntries(['OpenAI','Anthropic','Gemini'].map(p=>[p,id(c,p)]));
+savePair(store,'main','GPT-5','Claude Opus',ids(hd)); savePair(store,'luxo','Gemini Pro','GPT-5',ids(fb));
+assert.throws(()=>savePair(store,'main','GPT-5','GPT-5 mini',ids(hd)));assert.throws(()=>savePair(store,'main','GPT-5','Claude Opus',ids(fb)));
+assert.equal(demo(store).get('main').secondary,'Claude Opus');assert.equal(demo(store).get('luxo').primary,'Gemini Pro');
