@@ -728,12 +728,20 @@ if (fs.existsSync(hourlyGitSyncPath)) {
         "[alphaclaw] System cron setup skipped by ALPHACLAW_SKIP_SYSTEM_CRON_INSTALL",
       );
     } else if (cronEnabled) {
-      const cronContent = [
-        "SHELL=/bin/bash",
-        "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-        `${cronSchedule} root bash "${hourlyGitSyncPath}" >> /var/log/openclaw-hourly-sync.log 2>&1`,
-        "",
-      ].join("\n");
+      const { buildSystemCronFile } = require("../lib/server/onboarding/cron");
+      const cronContent = buildSystemCronFile({
+        schedule: cronSchedule,
+        scriptPath: hourlyGitSyncPath,
+        rootDir,
+      });
+      const logPath = "/var/log/openclaw-hourly-sync.log";
+      const fd = fs.openSync(logPath, fs.constants.O_CREAT | fs.constants.O_APPEND |
+        fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW, 0o600);
+      try {
+        fs.fchmodSync(fd, 0o600);
+      } finally {
+        fs.closeSync(fd);
+      }
       fs.writeFileSync(cronFilePath, cronContent, { mode: 0o644 });
       console.log("[alphaclaw] System cron entry installed");
     } else {

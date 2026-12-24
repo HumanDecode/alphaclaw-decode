@@ -50,3 +50,11 @@ describe("server/onboarding/cron", () => {
     expect(cronContent.endsWith("\n")).toBe(true);
   });
 });
+
+it("uses the explicit startup root and persisted schedule in a fresh cron file", () => {
+  const { buildSystemCronFile } = require("../../lib/server/onboarding/cron");
+  const scriptPath = "/data/.openclaw/.alphaclaw/hourly-git-sync.sh";
+  const file = buildSystemCronFile({ rootDir: "/data", schedule: "17 * * * *", scriptPath });
+  expect(file.split("\n")).toContain("ALPHACLAW_ROOT_DIR=/data");
+  expect(file).toContain('17 * * * * root bash "' + scriptPath + '"');
+});
