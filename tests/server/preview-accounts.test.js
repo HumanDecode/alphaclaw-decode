@@ -79,44 +79,71 @@ describe("preview provider account bundles", () => {
     expect((await post(app, { action: "oauthStart", id: (await post(app, { action: "create", name: "G", company: "Human Decode", provider: "Gemini" })).body.created })).status).toBe(400);
   });
 
-  it("assigns explicit credentials, defaults to subscription and never falls back", async () => {
+  it("assigns model + account only, with a fixed subscription-then-API order", async () => {
     const { app } = mkApp(root);
     const anth = (await post(app, { action: "create", name: "Claude HD", company: "Human Decode", provider: "Anthropic" })).body.created;
     const gem = (await post(app, { action: "create", name: "Gemini HD", company: "Human Decode", provider: "Gemini" })).body.created;
     const fb = (await post(app, { action: "create", name: "Gemini FB", company: "Full Beaker", provider: "Gemini" })).body.created;
+    const empty = (await post(app, { action: "create", name: "Claude empty", company: "Human Decode", provider: "Anthropic" })).body.created;
     await post(app, { action: "setSlot", id: anth, slot: "api_key", secret: FAKE });
     await post(app, { action: "setSlot", id: gem, slot: "api_key", secret: FAKE });
-    await post(app, { action: "setSlot", id: fb, slot: "api_key", secret: FAKE });
-    // Default credential is the setup token, which is not set: rejected, no API-key fallback.
-    expect((await post(app, { action: "assign", agent: "main", primary: { model: "Claude Opus", account: anth }, secondary: { model: "Gemini Pro", account: gem } })).status).toBe(400);
+    const s = await post(app, { action: "setSlot", id: fb, slot: "api_key", secret: FAKE });
+    const byId = (body, id) => body.accounts.find((x) => x.id === id);
+    expect(byId(s.body, anth).order).toEqual([
+      { slot: "setup_token", label: "Subscription", set: false },
+      { slot: "api_key", label: "API key", set: true },
+    ]);
+    expect(byId(s.body, gem).order).toEqual([{ slot: "api_key", label: "API key", set: true }]);
+    const pair = (p) => ({ action: "assign", agent: "main", primary: { model: "Claude Opus", account: anth, ...p }, secondary: { model: "Gemini Pro", account: gem } });
+    // Any credential field is rejected: agents never pick a credential.
+    expect((await post(app, pair({ credential: "api_key" }))).status).toBe(400);
+    expect((await post(app, pair({ credential: "setup_token" }))).status).toBe(400);
     // Cross-company account rejected.
-    expect((await post(app, { action: "assign", agent: "main", primary: { model: "Claude Opus", account: anth, credential: "api_key" }, secondary: { model: "Gemini Pro", account: fb } })).status).toBe(400);
-    const ok = await post(app, { action: "assign", agent: "main", primary: { model: "Claude Opus", account: anth, credential: "api_key" }, secondary: { model: "Gemini Pro", account: gem } });
+    expect((await post(app, { action: "assign", agent: "main", primary: { model: "Claude Opus", account: anth }, secondary: { model: "Gemini Pro", account: fb } })).status).toBe(400);
+    // Account with no credentials rejected.
+    expect((await post(app, { action: "assign", agent: "main", primary: { model: "Claude Opus", account: empty }, secondary: { model: "Gemini Pro", account: gem } })).status).toBe(400);
+    const ok = await post(app, pair({}));
     expect(ok.status).toBe(200);
-    expect(ok.body.pairs.main.primary).toMatchObject({ credential: "api_key", ready: true });
-    await post(app, { action: "setSlot", id: anth, slot: "setup_token", secret: FAKE });
-    const def = await post(app, { action: "assign", agent: "main", primary: { model: "Claude Opus", account: anth }, secondary: { model: "Gemini Pro", account: gem } });
-    expect(def.body.pairs.main.primary.credential).toBe("setup_token");
-    const cleared = await post(app, { action: "clearSlot", id: anth, slot: "setup_token" });
-    expect(cleared.body.pairs.main.primary).toMatchObject({ credential: "setup_token", ready: false });
+    expect(ok.body.pairs.main.primary).toEqual({ model: "Claude Opus", account: anth, provider: "Anthropic", ready: true });
+    expect(JSON.stringify(ok.body.pairs)).not.toContain("credential");
+    const sub = await post(app, { action: "setSlot", id: anth, slot: "setup_token", secret: FAKE });
+    expect(byId(sub.body, anth).order.map((o) => o.set)).toEqual([true, true]);
+    await post(app, { action: "clearSlot", id: anth, slot: "setup_token" });
+    const cleared = await post(app, { action: "clearSlot", id: anth, slot: "api_key" });
+    expect(cleared.body.pairs.main.primary.ready).toBe(false);
+    expect(JSON.stringify(cleared.body)).not.toContain(FAKE);
     const removed = await post(app, { action: "remove", id: anth });
     expect(removed.body.pairs.main).toBeUndefined();
   });
 
-  it("one-time guard: creates once, never rewrites on restart, stops on mismatch, resets v1 only", async () => {
+  it("one-time guard: migrates v2 once, never rewrites on restart, stops on mismatch", async () => {
     fs.mkdirSync(path.join(root, "hd-models-preview-v1"));
     fs.writeFileSync(path.join(root, "hd-models-preview-v1", "accounts"), "{}");
+    fs.mkdirSync(path.join(root, "hd-models-preview-v2"));
+    const acct = { id: "a1", name: "Old", company: "Human Decode", provider: "Anthropic", slots: { api_key: { secret: FAKE, setAt: 1 } } };
+    const gem = { id: "g1", name: "OldG", company: "Human Decode", provider: "Gemini", slots: { api_key: { secret: FAKE, setAt: 1 } } };
+    const v2 = { schema: 2, accounts: [acct, gem], pairs: { main: {
+      primary: { model: "Claude Opus", account: "a1", provider: "Anthropic", credential: "api_key" },
+      secondary: { model: "Gemini Pro", account: "g1", provider: "Gemini", credential: "api_key" } } } };
+    fs.writeFileSync(path.join(root, "hd-models-preview-v2", "accounts"), JSON.stringify(v2));
     fs.writeFileSync(path.join(root, "unrelated"), "keep");
     let { app } = mkApp(root);
-    expect((await request(app).get("/api/models/preview-accounts")).status).toBe(200);
+    const first = await request(app).get("/api/models/preview-accounts");
+    expect(first.status).toBe(200);
+    expect(first.body.accounts.map((a) => a.name)).toEqual(["Old", "OldG"]);
+    expect(first.body.pairs.main.primary).toEqual({ model: "Claude Opus", account: "a1", provider: "Anthropic", ready: true });
+    expect(JSON.stringify(first.body)).not.toContain(FAKE);
     expect(fs.existsSync(path.join(root, "hd-models-preview-v1"))).toBe(false);
+    expect(fs.existsSync(path.join(root, "hd-models-preview-v2"))).toBe(false);
     expect(fs.readFileSync(path.join(root, "unrelated"), "utf8")).toBe("keep");
-    await post(app, { action: "create", name: "Keep", company: "Human Decode", provider: "Gemini" });
-    const file = path.join(root, "hd-models-preview-v2", "accounts");
+    const file = path.join(root, "hd-models-preview-v3", "accounts");
+    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(stored.schema).toBe(3);
+    expect(JSON.stringify(stored.pairs)).not.toContain("credential");
     const before = { body: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs };
     for (let i = 0; i < 2; i++) {
       ({ app } = mkApp(root));
-      expect((await request(app).get("/api/models/preview-accounts")).body.accounts).toHaveLength(1);
+      expect((await request(app).get("/api/models/preview-accounts")).body.accounts).toHaveLength(2);
     }
     expect(fs.readFileSync(file, "utf8")).toBe(before.body);
     expect(fs.statSync(file).mtimeMs).toBe(before.mtime);
@@ -124,5 +151,19 @@ describe("preview provider account bundles", () => {
     ({ app } = mkApp(root));
     expect((await request(app).get("/api/models/preview-accounts")).status).toBe(503);
     expect(JSON.parse(fs.readFileSync(file, "utf8")).schema).toBe(99);
+  });
+
+  it("empty store: creates v3 once; malformed v2 stops without creating v3", async () => {
+    let { app } = mkApp(root);
+    expect((await request(app).get("/api/models/preview-accounts")).body).toMatchObject({ accounts: [], pairs: {} });
+    const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "pa-"));
+    try {
+      fs.mkdirSync(path.join(root2, "hd-models-preview-v2"));
+      fs.writeFileSync(path.join(root2, "hd-models-preview-v2", "accounts"), JSON.stringify({ schema: 7 }));
+      ({ app } = mkApp(root2));
+      expect((await request(app).get("/api/models/preview-accounts")).status).toBe(503);
+      expect(fs.existsSync(path.join(root2, "hd-models-preview-v3", "accounts"))).toBe(false);
+      expect(fs.existsSync(path.join(root2, "hd-models-preview-v2", "accounts"))).toBe(true);
+    } finally { fs.rmSync(root2, { recursive: true, force: true }); }
   });
 });
