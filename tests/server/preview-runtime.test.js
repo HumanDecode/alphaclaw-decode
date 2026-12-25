@@ -1,0 +1,214 @@
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const express = require("express");
+const request = require("supertest");
+const { DatabaseSync } = require("node:sqlite");
+const register = require("../../lib/server/routes/preview-accounts");
+const rtMod = require("../../lib/server/preview-runtime");
+
+const kOrigin = "https://staging.test";
+const FAKE = "FAKE-rt-canary-91c2";
+const kStaging = { RAILWAY_SERVICE_ID: "b07ee013-f0ce-4327-9338-a5238c6fa003", RAILWAY_ENVIRONMENT_ID: "8fdba460-45c5-46f4-a103-57bcd981289a" };
+
+const seedDb = (file, profiles, state = { version: 1 }) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("CREATE TABLE IF NOT EXISTS auth_profile_store (store_key TEXT PRIMARY KEY NOT NULL, store_json TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT");
+  db.exec("CREATE TABLE IF NOT EXISTS auth_profile_state (state_key TEXT PRIMARY KEY NOT NULL, state_json TEXT NOT NULL, updated_at INTEGER NOT NULL) STRICT");
+  db.prepare("INSERT OR REPLACE INTO auth_profile_store VALUES (?,?,?)").run("primary", JSON.stringify({ version: 1, profiles }), 1);
+  db.prepare("INSERT OR REPLACE INTO auth_profile_state VALUES (?,?,?)").run("primary", JSON.stringify(state), 1);
+  db.close();
+};
+const readDb = (file) => {
+  const db = new DatabaseSync(file, { readOnly: true });
+  const s = JSON.parse(db.prepare("SELECT store_json FROM auth_profile_store").get().store_json);
+  const t = JSON.parse(db.prepare("SELECT state_json FROM auth_profile_state").get().state_json);
+  const u = db.prepare("SELECT updated_at FROM auth_profile_store").get().updated_at;
+  db.close();
+  return { profiles: s.profiles, order: t.order, updatedAt: u };
+};
+
+describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
+  let root, oc, data, shm, bodies;
+  const fixture = { "openai:preview-0": { type: "oauth", provider: "openai", access: "not-a-token", refresh: "not-a-token", expires: 4102444800000 } };
+  const db = (a) => path.join(oc, "agents", a, "agent", "openclaw-agent.sqlite");
+  const cfg = () => JSON.parse(fs.readFileSync(path.join(oc, "openclaw.json"), "utf8"));
+  const mk = () => {
+    const app = express();
+    app.use(express.json());
+    const reg = register(app, { force: true, root: shm, requireTmpfs: false, origin: kOrigin, env: {}, noTimer: true, openclawDir: oc, dataDir: data });
+    return { app, reg };
+  };
+  const post = async (app, body) => {
+    const r = await request(app).post("/api/models/preview-accounts").set("Origin", kOrigin).send(body);
+    bodies.push(JSON.stringify(r.body));
+    return r;
+  };
+  const account = async (app, name, company, provider, slots) => {
+    const id = (await post(app, { action: "create", name, company, provider })).body.created;
+    for (const slot of slots) expect((await post(app, { action: "setSlot", id, slot, secret: FAKE + "-" + name + "-" + slot })).status).toBe(200);
+    return id;
+  };
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "prt-"));
+    oc = path.join(root, ".openclaw");
+    data = root;
+    shm = path.join(root, "shm");
+    fs.mkdirSync(shm);
+    fs.mkdirSync(oc, { recursive: true });
+    bodies = [];
+    fs.writeFileSync(path.join(oc, "openclaw.json"), JSON.stringify({
+      agents: {
+        defaults: { model: { primary: "openai/gpt-x" }, models: { "openai/gpt-x": {}, "anthropic/claude-x": { alias: "Claude X" }, "anthropic/claude-y": {}, "google/gemini-x": {}, "mistral/m-x": {} } },
+        entries: { main: { name: "Edna", model: { primary: "openai/gpt-x" } }, luxo: { name: "Luxo" }, research: { name: "Wall-E" } },
+      },
+    }));
+    seedDb(db("main"), { ...fixture, "anthropic:default": { type: "api_key", provider: "anthropic", key: FAKE + "-env" } });
+    seedDb(db("luxo"), { ...fixture });
+  });
+  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it("materializes subscription-first models and accounts, isolates companies, clears, survives restart", async () => {
+    let { app } = mk();
+    const hdc = await account(app, "HD Claude", "Human Decode", "Anthropic", ["setup_token", "api_key"]);
+    const hdg = await account(app, "HD Gemini", "Human Decode", "Gemini", ["api_key"]);
+    const fbc = await account(app, "FB Claude", "Full Beaker", "Anthropic", ["setup_token", "api_key"]);
+    // Baseline captured once with no secrets.
+    const baselineFile = path.join(data, ".hd-preview-runtime-v1.json");
+    expect(fs.existsSync(baselineFile)).toBe(true);
+    expect(fs.readFileSync(baselineFile, "utf8")).not.toContain(FAKE);
+
+    // Model validation: secondary must be a different provider; unknown or no-login models rejected.
+    const asg = (agent, extra) => post(app, { action: "assign", agent, ...extra });
+    expect((await asg("main", { accounts: { Anthropic: hdc }, models: { primary: "anthropic/claude-x", secondary: "anthropic/claude-y" } })).status).toBe(400);
+    expect((await asg("main", { accounts: { Anthropic: hdc }, models: { primary: "anthropic/nope" } })).status).toBe(400);
+    expect((await asg("main", { accounts: { Anthropic: hdc }, models: { primary: "mistral/m-x" } })).status).toBe(400);
+    expect((await asg("main", { accounts: { Anthropic: hdc }, models: { secondary: "google/gemini-x" } })).status).toBe(400);
+    expect((await asg("main", { accounts: { Anthropic: hdc }, credential: "api_key" })).status).toBe(400);
+    expect((await asg("luxo", { accounts: { Anthropic: hdc } })).status).toBe(400);
+    // Gemini has no subscription, so an approval for it is rejected.
+    expect((await asg("main", { accounts: { Gemini: hdg }, apiApproval: { Gemini: true } })).status).toBe(400);
+
+    const ok = await asg("main", { accounts: { Anthropic: hdc, Gemini: hdg }, models: { primary: "anthropic/claude-x", secondary: "google/gemini-x" } });
+    expect(ok.status).toBe(200);
+    let m = readDb(db("main"));
+    const sub = Object.keys(m.profiles).find((k) => /^anthropic:hdp-.*-sub$/.test(k));
+    const gapi = Object.keys(m.profiles).find((k) => /^google:hdp-.*-api$/.test(k));
+    expect(m.profiles[sub]).toMatchObject({ type: "token", provider: "anthropic" });
+    expect(Object.keys(m.profiles).some((k) => /^anthropic:hdp-.*-api$/.test(k))).toBe(false); // stop-and-ask: no API key
+    expect(m.profiles["anthropic:default"]).toBeUndefined(); // env-derived default removed
+    expect(m.profiles["openai:preview-0"]).toBeDefined(); // unrelated profile kept
+    expect(m.order).toEqual({ anthropic: [sub], google: [gapi] });
+    expect(cfg().agents.entries.main.model).toEqual({ primary: "anthropic/claude-x", fallbacks: ["google/gemini-x"] });
+    // Luxo has no account yet: main's managed providers are blocked for it (explicit empty order).
+    let l = readDb(db("luxo"));
+    expect(l.order).toEqual({ anthropic: [], google: [] });
+    expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(cfg().agents.entries.luxo.model).toBeUndefined();
+
+    const lx = await asg("luxo", { accounts: { Anthropic: fbc }, models: { primary: "anthropic/claude-y" } });
+    expect(lx.status).toBe(200);
+    l = readDb(db("luxo"));
+    const fsub = Object.keys(l.profiles).find((k) => /^anthropic:hdp-.*-sub$/.test(k));
+    expect(Object.keys(l.profiles).filter((k) => k.includes(":hdp-"))).toEqual([fsub]);
+    expect(l.order).toEqual({ anthropic: [fsub], google: [] });
+    expect(cfg().agents.entries.luxo.model).toEqual({ primary: "anthropic/claude-y", fallbacks: [] });
+    // Runtime summary exposes ids/types only.
+    const g = await request(app).get("/api/models/preview-accounts");
+    bodies.push(JSON.stringify(g.body));
+    expect(g.body.runtime.agents.luxo.order.anthropic).toEqual([fsub]);
+    expect(g.body.runtime.agents.main.configuredModel).toEqual({ primary: "openai/gpt-x" });
+    expect(g.body.availableModels.map((x) => x.key)).toContain("anthropic/claude-x");
+
+    // One-time API approval: visible, adds the API key after the subscription, expires.
+    const ap = await asg("main", { accounts: { Anthropic: hdc, Gemini: hdg }, models: { primary: "anthropic/claude-x", secondary: "google/gemini-x" }, apiApproval: { Anthropic: true } });
+    expect(ap.body.apiApprovals.main.Anthropic.expiresAt).toBeGreaterThan(Date.now());
+    m = readDb(db("main"));
+    const aapi = Object.keys(m.profiles).find((k) => /^anthropic:hdp-.*-api$/.test(k));
+    expect(m.order.anthropic).toEqual([sub, aapi]);
+    // Expire it: store approval in the past and run the expiry sweep.
+    const storeFile = path.join(shm, "hd-models-preview-v5", "accounts");
+    const st = JSON.parse(fs.readFileSync(storeFile, "utf8"));
+    st.apiApprovals.main.Anthropic = Date.now() - rtMod.kApprovalMs - 1;
+    fs.writeFileSync(storeFile, JSON.stringify(st));
+    ({ app } = mk());
+    const reg2 = mk();
+    reg2.reg.expire();
+    m = readDb(db("main"));
+    expect(m.order.anthropic).toEqual([sub]);
+    expect(m.profiles[aapi]).toBeUndefined();
+
+    // Restart: a new instance on the same stores changes nothing.
+    const snap = { cfg: fs.readFileSync(path.join(oc, "openclaw.json"), "utf8"), main: readDb(db("main")), luxo: readDb(db("luxo")), store: fs.readFileSync(storeFile, "utf8"), baseline: fs.readFileSync(baselineFile, "utf8") };
+    for (let i = 0; i < 2; i++) {
+      ({ app } = mk());
+      expect((await request(app).get("/api/models/preview-accounts")).status).toBe(200);
+    }
+    expect(fs.readFileSync(path.join(oc, "openclaw.json"), "utf8")).toBe(snap.cfg);
+    expect(readDb(db("main"))).toEqual(snap.main);
+    expect(readDb(db("luxo"))).toEqual(snap.luxo);
+    expect(fs.readFileSync(storeFile, "utf8")).toBe(snap.store);
+    expect(fs.readFileSync(baselineFile, "utf8")).toBe(snap.baseline);
+
+    // Clearing main restores its configured model and removes its managed profiles.
+    const clr = await asg("main", { accounts: {}, models: null });
+    expect(clr.status).toBe(200);
+    m = readDb(db("main"));
+    expect(Object.keys(m.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(m.order).toBeUndefined();
+    expect(cfg().agents.entries.main.model).toEqual({ primary: "openai/gpt-x" });
+    l = readDb(db("luxo"));
+    expect(l.order).toEqual({ anthropic: [fsub] }); // google block lifted: main no longer holds managed google profiles
+    // Removing the FB account clears Luxo fully.
+    await post(app, { action: "remove", id: fbc });
+    await asg("luxo", { accounts: {}, models: null });
+    l = readDb(db("luxo"));
+    expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(l.order).toBeUndefined();
+    expect(cfg().agents.entries.luxo.model).toBeUndefined();
+
+    // No secret in any response or in openclaw.json.
+    expect(bodies.join("\n")).not.toContain(FAKE);
+    expect(fs.readFileSync(path.join(oc, "openclaw.json"), "utf8")).not.toContain(FAKE);
+  });
+
+  it("shared features reference one account's key via a private file; Image/STT stay unwired", async () => {
+    const { app } = mk();
+    const hdo = await account(app, "HD OpenAI", "Human Decode", "OpenAI", ["api_key"]);
+    const hdc = await account(app, "HD Claude", "Human Decode", "Anthropic", ["api_key"]);
+    expect((await post(app, { action: "shared", feature: "Image", account: hdo })).status).toBe(400);
+    expect((await post(app, { action: "shared", feature: "STT", account: hdo })).status).toBe(400);
+    expect((await post(app, { action: "shared", feature: "TTS", account: hdc })).status).toBe(400);
+    expect((await post(app, { action: "shared", feature: "TTS", account: hdo })).status).toBe(200);
+    expect((await post(app, { action: "shared", feature: "Embeddings", account: hdo })).status).toBe(200);
+    const c = cfg();
+    expect(c.tts).toMatchObject({ provider: "openai", providers: { openai: { apiKey: { source: "file", provider: "hdpreview", id: "/tts" } } } });
+    expect(c.memory.search).toMatchObject({ provider: "openai", remote: { apiKey: { source: "file", provider: "hdpreview", id: "/embeddings" } } });
+    expect(c.secrets.providers.hdpreview).toMatchObject({ source: "file", mode: "json" });
+    const sf = c.secrets.providers.hdpreview.path;
+    expect(sf.startsWith(path.join(data, ".hd-preview-secrets"))).toBe(true);
+    expect(fs.statSync(sf).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(sf).nlink).toBe(1);
+    expect(JSON.parse(fs.readFileSync(sf, "utf8")).tts).toBe(FAKE + "-HD OpenAI-api_key");
+    expect(JSON.stringify(c)).not.toContain(FAKE);
+    await post(app, { action: "shared", feature: "TTS", account: null });
+    await post(app, { action: "shared", feature: "Embeddings", account: null });
+    const c2 = cfg();
+    expect(c2.tts).toBeUndefined();
+    expect(c2.memory).toBeUndefined();
+    expect(c2.secrets).toBeUndefined();
+    expect(fs.existsSync(sf)).toBe(false);
+    expect(bodies.join("\n")).not.toContain(FAKE);
+  });
+
+  it("account-managed env keys: staging only", () => {
+    const env = { ...kStaging, ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "y", GEMINI_API_KEY: "z", ELEVENLABS_API_KEY: "e" };
+    expect(rtMod.stripAccountManagedEnv(env)).toEqual({ ...kStaging, ELEVENLABS_API_KEY: "e" });
+    expect(rtMod.stripAccountManagedEnv({ ANTHROPIC_API_KEY: "x" })).toEqual({ ANTHROPIC_API_KEY: "x" });
+    expect(rtMod.isAccountManagedProvider("anthropic", kStaging)).toBe(true);
+    expect(rtMod.isAccountManagedProvider("mistral", kStaging)).toBe(false);
+    expect(rtMod.isAccountManagedEnvKey("OPENAI_API_KEY", {})).toBe(false);
+  });
+});

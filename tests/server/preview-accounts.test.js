@@ -16,7 +16,7 @@ const mkApp = (root, extra = {}) => {
     status: 200,
     json: async () => ({ access_token: "h.e30.s", refresh_token: FAKE + "-refresh", expires_in: 3600 }),
   }));
-  const reg = register(app, { force: true, root, requireTmpfs: false, origin: kOrigin, fetch: fetchImpl, env: {}, ...extra });
+  const reg = register(app, { force: true, root, requireTmpfs: false, origin: kOrigin, fetch: fetchImpl, env: {}, runtime: false, noTimer: true, ...extra });
   return { app, fetchImpl, reg };
 };
 const post = (app, body) => request(app).post("/api/models/preview-accounts").set("Origin", kOrigin).send(body);
@@ -147,9 +147,10 @@ describe("preview provider account bundles", () => {
     expect(JSON.stringify(first.body)).not.toContain(FAKE);
     for (const v of ["v1", "v2", "v3"]) expect(fs.existsSync(path.join(root, "hd-models-preview-" + v))).toBe(false);
     expect(fs.readFileSync(path.join(root, "unrelated"), "utf8")).toBe("keep");
-    const file = path.join(root, "hd-models-preview-v4", "accounts");
+    const file = path.join(root, "hd-models-preview-v5", "accounts");
     const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-    expect(stored.schema).toBe(4);
+    expect(stored.schema).toBe(5);
+    expect(stored).toMatchObject({ models: {}, apiApprovals: {}, shared: {} });
     expect(stored.pairs).toBeUndefined();
     expect(JSON.stringify(stored.assignments)).not.toMatch(/model|credential/);
     const before = { body: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs };
@@ -183,7 +184,26 @@ describe("preview provider account bundles", () => {
     expect(r.body.assignments.luxo).toEqual({ OpenAI: { account: "o1", ready: true }, Anthropic: null, Gemini: null });
   });
 
-  it("empty store: creates v4 once; malformed v3 stops without creating v4", async () => {
+  it("migrates v4 once into v5, keeping accounts and assignments, models empty", async () => {
+    fs.mkdirSync(path.join(root, "hd-models-preview-v4"));
+    const acct = { id: "c1", name: "Claude HD", company: "Human Decode", provider: "Anthropic", slots: { setup_token: { secret: FAKE, setAt: 1 } } };
+    const v4 = { schema: 4, accounts: [acct], assignments: { main: { OpenAI: null, Anthropic: "c1", Gemini: null } } };
+    fs.writeFileSync(path.join(root, "hd-models-preview-v4", "accounts"), JSON.stringify(v4));
+    let { app } = mkApp(root);
+    const r = await request(app).get("/api/models/preview-accounts");
+    expect(r.body.assignments.main.Anthropic).toEqual({ account: "c1", ready: true });
+    expect(r.body.models).toEqual({});
+    expect(fs.existsSync(path.join(root, "hd-models-preview-v4"))).toBe(false);
+    const file = path.join(root, "hd-models-preview-v5", "accounts");
+    const before = fs.readFileSync(file, "utf8");
+    fs.mkdirSync(path.join(root, "hd-models-preview-v4"));
+    fs.writeFileSync(path.join(root, "hd-models-preview-v4", "accounts"), JSON.stringify({ ...v4, accounts: [] }));
+    ({ app } = mkApp(root));
+    expect((await request(app).get("/api/models/preview-accounts")).body.accounts).toHaveLength(1);
+    expect(fs.readFileSync(file, "utf8")).toBe(before);
+  });
+
+  it("empty store: creates v5 once; malformed v3 stops without creating v5", async () => {
     let { app } = mkApp(root);
     expect((await request(app).get("/api/models/preview-accounts")).body).toMatchObject({ accounts: [], assignments: {} });
     const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "pa-"));
@@ -192,7 +212,7 @@ describe("preview provider account bundles", () => {
       fs.writeFileSync(path.join(root2, "hd-models-preview-v3", "accounts"), JSON.stringify({ schema: 7 }));
       ({ app } = mkApp(root2));
       expect((await request(app).get("/api/models/preview-accounts")).status).toBe(503);
-      expect(fs.existsSync(path.join(root2, "hd-models-preview-v4", "accounts"))).toBe(false);
+      expect(fs.existsSync(path.join(root2, "hd-models-preview-v5", "accounts"))).toBe(false);
       expect(fs.existsSync(path.join(root2, "hd-models-preview-v3", "accounts"))).toBe(true);
     } finally { fs.rmSync(root2, { recursive: true, force: true }); }
   });
