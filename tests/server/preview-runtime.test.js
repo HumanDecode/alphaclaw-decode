@@ -129,7 +129,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     const aapi = Object.keys(m.profiles).find((k) => /^anthropic:hdp-.*-api$/.test(k));
     expect(m.order.anthropic).toEqual([sub, aapi]);
     // Expire it: store approval in the past and run the expiry sweep.
-    const storeFile = path.join(shm, "hd-models-preview-v5", "accounts");
+    const storeFile = path.join(shm, "hd-models-preview-v6", "accounts");
     const st = JSON.parse(fs.readFileSync(storeFile, "utf8"));
     st.apiApprovals.main.Anthropic = Date.now() - rtMod.kApprovalMs - 1;
     fs.writeFileSync(storeFile, JSON.stringify(st));
@@ -174,32 +174,49 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(fs.readFileSync(path.join(oc, "openclaw.json"), "utf8")).not.toContain(FAKE);
   });
 
-  it("shared features reference one account's key via a private file; Image/STT stay unwired", async () => {
+  it("shared defaults feed only feature key settings, never agent credentials", async () => {
     const { app } = mk();
     const hdo = await account(app, "HD OpenAI", "Human Decode", "OpenAI", ["api_key"]);
-    const hdc = await account(app, "HD Claude", "Human Decode", "Anthropic", ["api_key"]);
-    expect((await post(app, { action: "shared", feature: "Image", account: hdo })).status).toBe(400);
-    expect((await post(app, { action: "shared", feature: "STT", account: hdo })).status).toBe(400);
-    expect((await post(app, { action: "shared", feature: "TTS", account: hdc })).status).toBe(400);
-    expect((await post(app, { action: "shared", feature: "TTS", account: hdo })).status).toBe(200);
-    expect((await post(app, { action: "shared", feature: "Embeddings", account: hdo })).status).toBe(200);
-    const c = cfg();
-    expect(c.tts).toMatchObject({ provider: "openai", providers: { openai: { apiKey: { source: "file", provider: "hdpreview", id: "/tts" } } } });
-    expect(c.memory.search).toMatchObject({ provider: "openai", remote: { apiKey: { source: "file", provider: "hdpreview", id: "/embeddings" } } });
-    expect(c.secrets.providers.hdpreview).toMatchObject({ source: "file", mode: "json" });
+    const hdo2 = await account(app, "HD OpenAI 2", "Human Decode", "OpenAI", ["api_key"]);
+    const fbg = await account(app, "FB Gemini", "Full Beaker", "Gemini", ["api_key"]);
+    const sub = await account(app, "HD Codexless", "Human Decode", "OpenAI", []);
+    expect((await post(app, { action: "sharedDefault", provider: "Gemini", account: hdo })).status).toBe(400);
+    expect((await post(app, { action: "sharedDefault", provider: "OpenAI", account: sub })).status).toBe(400);
+    expect((await post(app, { action: "sharedDefault", feature: "TTS", account: hdo })).status).toBe(400);
+    expect((await post(app, { action: "sharedDefault", provider: "OpenAI", account: hdo })).status).toBe(200);
+    const r = await post(app, { action: "sharedDefault", provider: "Gemini", account: fbg });
+    expect(r.body.sharedDefaults).toEqual({ OpenAI: hdo, Anthropic: null, Gemini: fbg });
+    let c = cfg();
+    expect(c.tts).toMatchObject({ provider: "openai", providers: { openai: { apiKey: { source: "file", provider: "hdpreview", id: "/openai" } } } });
+    expect(c.memory.search).toMatchObject({ provider: "openai", remote: { apiKey: { source: "file", provider: "hdpreview", id: "/openai" } } });
+    expect(c.plugins.entries.google.config.webSearch.apiKey).toEqual({ source: "file", provider: "hdpreview", id: "/gemini" });
+    expect(c.models).toBeUndefined(); // never models.providers.<id>.apiKey
     const sf = c.secrets.providers.hdpreview.path;
-    expect(sf.startsWith(path.join(data, ".hd-preview-secrets"))).toBe(true);
     expect(fs.statSync(sf).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(sf).nlink).toBe(1);
-    expect(JSON.parse(fs.readFileSync(sf, "utf8")).tts).toBe(FAKE + "-HD OpenAI-api_key");
-    expect(JSON.stringify(c)).not.toContain(FAKE);
-    await post(app, { action: "shared", feature: "TTS", account: null });
-    await post(app, { action: "shared", feature: "Embeddings", account: null });
+    expect(JSON.parse(fs.readFileSync(sf, "utf8"))).toEqual({ openai: FAKE + "-HD OpenAI-api_key", gemini: FAKE + "-FB Gemini-api_key" });
+    // Defaults never become agent profiles or order entries.
+    for (const a of ["main", "luxo"]) {
+      const d = readDb(db(a));
+      expect(Object.keys(d.profiles).filter((k) => k.includes(":hdp-") || k.endsWith(":default"))).toEqual([]);
+      expect(d.order).toBeUndefined();
+    }
+    // Changing the default updates the feature key; clearing OpenAI hands TTS/embeddings to Gemini.
+    await post(app, { action: "sharedDefault", provider: "OpenAI", account: hdo2 });
+    expect(JSON.parse(fs.readFileSync(sf, "utf8")).openai).toBe(FAKE + "-HD OpenAI 2-api_key");
+    await post(app, { action: "sharedDefault", provider: "OpenAI", account: null });
+    c = cfg();
+    expect(c.tts.provider).toBe("google");
+    expect(c.memory.search.provider).toBe("gemini");
+    expect(JSON.parse(fs.readFileSync(sf, "utf8"))).toEqual({ gemini: FAKE + "-FB Gemini-api_key" });
+    // Removing the account clears its default; nothing left restores the baseline.
+    await post(app, { action: "remove", id: fbg });
     const c2 = cfg();
     expect(c2.tts).toBeUndefined();
     expect(c2.memory).toBeUndefined();
+    expect(c2.plugins).toBeUndefined();
     expect(c2.secrets).toBeUndefined();
     expect(fs.existsSync(sf)).toBe(false);
+    expect(JSON.stringify(c2)).not.toContain(FAKE);
     expect(bodies.join("\n")).not.toContain(FAKE);
   });
 
