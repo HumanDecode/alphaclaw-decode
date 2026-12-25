@@ -9,7 +9,8 @@ const rtMod = require("../../lib/server/preview-runtime");
 
 const kOrigin = "https://staging.test";
 const FAKE = "FAKE-rt-canary-91c2";
-const kStaging = { RAILWAY_SERVICE_ID: "b07ee013-f0ce-4327-9338-a5238c6fa003", RAILWAY_ENVIRONMENT_ID: "8fdba460-45c5-46f4-a103-57bcd981289a" };
+const kBlocked = { primary: rtMod.kBlockedModel, fallbacks: [] };
+const B = { openai: [rtMod.blockId("openai")], anthropic: [rtMod.blockId("anthropic")], google: [rtMod.blockId("google")] };
 
 const seedDb = (file, profiles, state = { version: 1 }) => {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -37,7 +38,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
   const mk = () => {
     const app = express();
     app.use(express.json());
-    const reg = register(app, { force: true, root: shm, requireTmpfs: false, origin: kOrigin, env: {}, noTimer: true, openclawDir: oc, dataDir: data });
+    const reg = register(app, { storeDir: shm, origin: kOrigin, env: {}, noTimer: true, openclawDir: oc, dataDir: data });
     return { app, reg };
   };
   const post = async (app, body) => {
@@ -55,8 +56,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "prt-"));
     oc = path.join(root, ".openclaw");
     data = root;
-    shm = path.join(root, "shm");
-    fs.mkdirSync(shm);
+    shm = path.join(root, "store");
     fs.mkdirSync(oc, { recursive: true });
     bodies = [];
     fs.writeFileSync(path.join(oc, "openclaw.json"), JSON.stringify({
@@ -105,16 +105,16 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     // Luxo has no account yet: every provider main holds (managed or gateway login) is
     // blocked for it with an explicit empty order.
     let l = readDb(db("luxo"));
-    expect(l.order).toEqual({ openai: [], anthropic: [], google: [] });
-    expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(l.order).toEqual({ openai: B.openai, anthropic: B.anthropic, google: B.google });
+    expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-") && !k.endsWith("-none"))).toBe(false);
     expect(cfg().agents.entries.luxo.model).toBeUndefined();
 
     const lx = await asg("luxo", { accounts: { Anthropic: fbc }, models: { primary: "anthropic/claude-y" } });
     expect(lx.status).toBe(200);
     l = readDb(db("luxo"));
     const fsub = Object.keys(l.profiles).find((k) => /^anthropic:hdp-.*-sub$/.test(k));
-    expect(Object.keys(l.profiles).filter((k) => k.includes(":hdp-"))).toEqual([fsub]);
-    expect(l.order).toEqual({ openai: [], anthropic: [fsub], google: [] });
+    expect(Object.keys(l.profiles).filter((k) => k.includes(":hdp-") && !k.endsWith("-none"))).toEqual([fsub]);
+    expect(l.order).toEqual({ openai: B.openai, anthropic: [fsub], google: B.google });
     expect(cfg().agents.entries.luxo.model).toEqual({ primary: "anthropic/claude-y", fallbacks: [] });
     // Runtime summary exposes ids/types only.
     const g = await request(app).get("/api/models/preview-accounts");
@@ -130,7 +130,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     const aapi = Object.keys(m.profiles).find((k) => /^anthropic:hdp-.*-api$/.test(k));
     expect(m.order.anthropic).toEqual([sub, aapi]);
     // Expire it: store approval in the past and run the expiry sweep.
-    const storeFile = path.join(shm, "hd-models-preview-v6", "accounts");
+    const storeFile = path.join(shm, "accounts");
     const st = JSON.parse(fs.readFileSync(storeFile, "utf8"));
     st.apiApprovals.main.Anthropic = Date.now() - rtMod.kApprovalMs - 1;
     fs.writeFileSync(storeFile, JSON.stringify(st));
@@ -157,17 +157,17 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     const clr = await asg("main", { accounts: {}, models: null });
     expect(clr.status).toBe(200);
     m = readDb(db("main"));
-    expect(Object.keys(m.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(Object.keys(m.profiles).some((k) => k.includes(":hdp-") && !k.endsWith("-none"))).toBe(false);
     expect(m.order).toBeUndefined();
     expect(cfg().agents.entries.main.model).toEqual({ primary: "openai/gpt-x" });
     l = readDb(db("luxo"));
-    expect(l.order).toEqual({ openai: [], anthropic: [fsub], google: [] }); // Telegram 800: non-main None is always an explicit block
+    expect(l.order).toEqual({ openai: B.openai, anthropic: [fsub], google: B.google }); // Telegram 800: non-main None is always an explicit block
     // Removing the FB account clears Luxo fully.
     await post(app, { action: "remove", id: fbc });
     await asg("luxo", { accounts: {}, models: null });
     l = readDb(db("luxo"));
-    expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
-    expect(l.order).toEqual({ openai: [], anthropic: [], google: [] });
+    expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-") && !k.endsWith("-none"))).toBe(false);
+    expect(l.order).toEqual({ openai: B.openai, anthropic: B.anthropic, google: B.google });
     expect(cfg().agents.entries.luxo.model).toBeUndefined();
 
     // No secret in any response or in openclaw.json.
@@ -198,8 +198,8 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     // Defaults never become agent profiles or order entries.
     for (const a of ["main", "luxo"]) {
       const d = readDb(db(a));
-      expect(Object.keys(d.profiles).filter((k) => k.includes(":hdp-") || k.endsWith(":default"))).toEqual([]);
-      expect(JSON.stringify(d.order || {})).not.toContain("hdp-");
+      expect(Object.keys(d.profiles).filter((k) => (k.includes(":hdp-") && !k.endsWith("-none")) || k.endsWith(":default"))).toEqual([]);
+      expect(JSON.stringify(d.order || {}).replace(/hdp-00000000-none/g, "")).not.toContain("hdp-");
     }
     // Changing the default updates the feature key; clearing OpenAI hands TTS/embeddings to Gemini.
     await post(app, { action: "sharedDefault", provider: "OpenAI", account: hdo2 });
@@ -226,7 +226,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     const { app } = mk();
     await account(app, "FB Gemini", "Full Beaker", "Gemini", ["api_key"]);
     const l = readDb(db("luxo"));
-    expect(l.order).toEqual({ openai: [], anthropic: [], google: [] });
+    expect(l.order).toEqual({ openai: B.openai, anthropic: B.anthropic, google: B.google });
     expect(readDb(db("main")).order).toBeUndefined(); // main keeps its own gateway logins when it has no account
     expect(bodies.join("\n")).not.toContain(FAKE);
   });
@@ -245,8 +245,8 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(v.catalog.companyNames).toEqual(["Human Decode", "Full Beaker", "Clover", "Honeycomb"]);
     expect(v.catalog.companies).toMatchObject({ main: "Human Decode", luxo: "Full Beaker", research: null, development: null });
     // Unmapped: explicit empty orders for all three providers; assign is refused.
-    for (const a of ["research", "development"]) expect(readDb(db(a)).order).toEqual({ openai: [], anthropic: [], google: [] });
-    expect(v.runtime.agents.research).toMatchObject({ mapped: false, company: null, order: { openai: [], anthropic: [], google: [] } });
+    for (const a of ["research", "development"]) expect(readDb(db(a)).order).toEqual({ openai: B.openai, anthropic: B.anthropic, google: B.google });
+    expect(v.runtime.agents.research).toMatchObject({ mapped: false, company: null, order: { openai: B.openai, anthropic: B.anthropic, google: B.google } });
     expect((await post(app, { action: "assign", agent: "research", accounts: { Anthropic: edna } })).status).toBe(400);
     // Selector validation: main fixed, unknown company and unknown agent refused.
     expect((await post(app, { action: "setCompany", agent: "main", company: "Full Beaker" })).status).toBe(400);
@@ -265,7 +265,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(v.logins.company["Human Decode"]).toEqual(["Anthropic"]);
     const eveSub = "anthropic:hdp-" + eve.replace(/-/g, "").slice(0, 8) + "-sub";
     const ednaSub = "anthropic:hdp-" + edna.replace(/-/g, "").slice(0, 8) + "-sub";
-    expect(readDb(db("development")).order).toEqual({ openai: [], anthropic: [eveSub], google: [] });
+    expect(readDb(db("development")).order).toEqual({ openai: B.openai, anthropic: [eveSub], google: B.google });
     expect(cfg().agents.entries.development.model).toEqual({ primary: "anthropic/claude-x", fallbacks: [] });
     // OpenClaw 2026.12.15's own resolver over the agent's store merged with main's (read-through).
     const dist = path.join(__dirname, "../../node_modules/openclaw/dist");
@@ -284,18 +284,82 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(res("main", "anthropic")).not.toContain(eveSub);
     // Unmapping again drops Eve's selections and blocks her; her baseline model returns.
     expect((await post(app, { action: "setCompany", agent: "development", company: null })).status).toBe(200);
-    expect(readDb(db("development")).order).toEqual({ openai: [], anthropic: [], google: [] });
-    expect(Object.keys(readDb(db("development")).profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(readDb(db("development")).order).toEqual({ openai: B.openai, anthropic: B.anthropic, google: B.google });
+    expect(Object.keys(readDb(db("development")).profiles).some((k) => k.includes(":hdp-") && !k.endsWith("-none"))).toBe(false);
+    expect(cfg().agents.entries.development.model).toEqual(kBlocked);
+    expect(cfg().agents.entries.development.modelPolicy).toEqual({ allow: [rtMod.kBlockedModel] });
+    // Mapping without a selection restores the configured model and drops the block policy.
+    expect((await post(app, { action: "setCompany", agent: "development", company: "Clover" })).status).toBe(200);
     expect(cfg().agents.entries.development.model).toEqual({ primary: "openai/gpt-x" });
+    expect(cfg().agents.entries.development.modelPolicy).toBeUndefined();
     expect(bodies.join("\n")).not.toContain(FAKE);
   });
 
-  it("account-managed env keys: staging only", () => {
-    const env = { ...kStaging, ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "y", GEMINI_API_KEY: "z", ELEVENLABS_API_KEY: "e" };
-    expect(rtMod.stripAccountManagedEnv(env)).toEqual({ ...kStaging, ELEVENLABS_API_KEY: "e" });
-    expect(rtMod.stripAccountManagedEnv({ ANTHROPIC_API_KEY: "x" })).toEqual({ ANTHROPIC_API_KEY: "x" });
-    expect(rtMod.isAccountManagedProvider("anthropic", kStaging)).toBe(true);
-    expect(rtMod.isAccountManagedProvider("mistral", kStaging)).toBe(false);
-    expect(rtMod.isAccountManagedEnvKey("OPENAI_API_KEY", {})).toBe(false);
+  it("Telegram 811/813: no-company agents are pinned to a model no runtime serves; policy restored", async () => {
+    seedDb(db("research"), { ...fixture });
+    const c0 = cfg();
+    c0.agents.entries.research.modelPolicy = { allow: ["openai/gpt-x"] };
+    c0.agents.entries.research.model = { primary: "openai/gpt-x" };
+    fs.writeFileSync(path.join(oc, "openclaw.json"), JSON.stringify(c0));
+    const { app } = mk(); // startup sync applies the block without any request
+    expect(cfg().agents.entries.research.model).toEqual(kBlocked);
+    expect(cfg().agents.entries.research.modelPolicy).toEqual({ allow: [rtMod.kBlockedModel] });
+    expect(cfg().agents.entries.main.model).toEqual({ primary: "openai/gpt-x" });
+    expect(cfg().agents.entries.luxo.model).toBeUndefined();
+    const v = (await request(app).get("/api/models/preview-accounts")).body;
+    expect(v.runtime.agents.research).toMatchObject({ blocked: true, mapped: false, configuredModel: { primary: "openai/gpt-x" } });
+    expect(v.runtime.agents.luxo.blocked).toBe(false);
+    // Restart: idempotent, config bytes unchanged.
+    const before = fs.readFileSync(path.join(oc, "openclaw.json"), "utf8");
+    mk();
+    expect(fs.readFileSync(path.join(oc, "openclaw.json"), "utf8")).toBe(before);
+    expect((await post(app, { action: "setCompany", agent: "research", company: "Human Decode" })).status).toBe(200);
+    expect(cfg().agents.entries.research.model).toEqual({ primary: "openai/gpt-x" });
+    expect(cfg().agents.entries.research.modelPolicy).toEqual({ allow: ["openai/gpt-x"] });
+  });
+
+  it("shared store in state/openclaw.sqlite (current layout): logins are seen and still blocked for other agents", async () => {
+    fs.mkdirSync(path.join(oc, "state"), { recursive: true });
+    const sdb = new DatabaseSync(path.join(oc, "state", "openclaw.sqlite"));
+    sdb.exec("CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY NOT NULL, value_json TEXT NOT NULL, updated_at_ms INTEGER NOT NULL) STRICT");
+    const shared = { "anthropic:manual": { type: "token", provider: "anthropic", token: FAKE + "-gw" }, "openai:default": { type: "api_key", provider: "openai", key: FAKE + "-env" }, "google:default": { type: "api_key", provider: "google", key: FAKE + "-g" } };
+    sdb.prepare("INSERT INTO config_machine_state VALUES (?,?,?)").run("authProfiles.store", JSON.stringify({ version: 1, profiles: shared }), 1);
+    sdb.prepare("INSERT INTO config_machine_state VALUES (?,?,?)").run("authProfiles.state", JSON.stringify({ version: 1, order: { anthropic: ["anthropic:manual"] } }), 1);
+    sdb.close();
+    seedDb(db("main"), {});
+    seedDb(db("luxo"), {});
+    seedDb(db("research"), {});
+    const { app } = mk();
+    const fbClaude = await account(app, "FB Claude", "Full Beaker", "Anthropic", ["setup_token"]);
+    expect((await post(app, { action: "assign", agent: "luxo", accounts: { Anthropic: fbClaude } })).status).toBe(200);
+    const v = (await request(app).get("/api/models/preview-accounts")).body;
+    expect(v.runtime.sharedStoreLayout).toBe("state-db");
+    expect(new Set(v.logins.gateway)).toEqual(new Set(["Anthropic", "OpenAI", "Gemini"]));
+    const fbSub = "anthropic:hdp-" + fbClaude.replace(/-/g, "").slice(0, 8) + "-sub";
+    expect(readDb(db("luxo")).order).toEqual({ anthropic: [fbSub], openai: B.openai, google: B.google });
+    expect(readDb(db("research")).order).toEqual({ anthropic: B.anthropic, openai: B.openai, google: B.google });
+    // The shared store is never written.
+    const s2 = new DatabaseSync(path.join(oc, "state", "openclaw.sqlite"), { readOnly: true });
+    expect(JSON.parse(s2.prepare("SELECT value_json FROM config_machine_state WHERE state_key='authProfiles.store'").get().value_json).profiles).toEqual(shared);
+    s2.close();
+    // OpenClaw's resolver over agent store + shared store (agent order wins when present).
+    const dist = path.join(__dirname, "../../node_modules/openclaw/dist");
+    const file = fs.readdirSync(dist).find((f) => /^order-.*\.mjs$/.test(f) && fs.readFileSync(path.join(dist, f), "utf8").includes("function resolveAuthProfileOrder("));
+    const mod = await import(path.join(dist, file));
+    const resolve = Object.values(mod).find((f) => typeof f === "function" && f.name === "resolveAuthProfileOrder");
+    const merged = (a) => { const s = readDb(db(a)); return { version: 1, profiles: { ...shared, ...s.profiles }, order: s.order ?? { anthropic: ["anthropic:manual"] }, usageStats: {} }; };
+    for (const prov of ["anthropic", "openai", "google"]) expect(resolve({ cfg: cfg(), store: merged("research"), provider: prov })).toEqual([]);
+    expect(resolve({ cfg: cfg(), store: merged("luxo"), provider: "anthropic" })).toEqual([fbSub]);
+    expect(resolve({ cfg: cfg(), store: merged("luxo"), provider: "openai" })).toEqual([]);
+    expect(bodies.join("\n")).not.toContain(FAKE);
+  });
+
+  it("account-managed env keys: same rule on every instance", () => {
+    const env = { RAILWAY_SERVICE_ID: "any", ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "y", GEMINI_API_KEY: "z", ELEVENLABS_API_KEY: "e" };
+    expect(rtMod.stripAccountManagedEnv(env)).toEqual({ RAILWAY_SERVICE_ID: "any", ELEVENLABS_API_KEY: "e" });
+    expect(rtMod.stripAccountManagedEnv({ ANTHROPIC_API_KEY: "x" })).toEqual({});
+    expect(rtMod.isAccountManagedProvider("anthropic")).toBe(true);
+    expect(rtMod.isAccountManagedProvider("mistral")).toBe(false);
+    expect(rtMod.isAccountManagedEnvKey("OPENAI_API_KEY")).toBe(true);
   });
 });

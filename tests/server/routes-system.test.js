@@ -186,7 +186,7 @@ describe("server/routes/system", () => {
   it("merges known vars and custom vars on GET /api/env", async () => {
     const deps = createSystemDeps();
     deps.readEnvFile.mockReturnValue([
-      { key: "OPENAI_API_KEY", value: "abc" },
+      { key: "MISTRAL_API_KEY", value: "abc" },
       { key: "PORT", value: "3000" },
       { key: "CUSTOM_FLAG", value: "1" },
     ]);
@@ -198,9 +198,8 @@ describe("server/routes/system", () => {
     expect(res.body.vars).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          key: "OPENAI_API_KEY",
+          key: "MISTRAL_API_KEY",
           value: "abc",
-          features: ["Models", "Embeddings", "TTS", "STT"],
           source: "env_file",
         }),
         expect.objectContaining({
@@ -216,6 +215,8 @@ describe("server/routes/system", () => {
       ]),
     );
     expect(res.body.vars.some((entry) => entry.key === "PORT")).toBe(false);
+    // Provider accounts own Anthropic/OpenAI/Gemini keys: never listed in Envars.
+    expect(res.body.vars.some((entry) => entry.key === "OPENAI_API_KEY")).toBe(false);
     expect(res.body.vars.some((entry) => entry.key === "ANTHROPIC_TOKEN")).toBe(false);
     expect(res.body.vars.some((entry) => entry.key === "GITHUB_WORKSPACE_REPO")).toBe(
       false,
@@ -241,7 +242,7 @@ describe("server/routes/system", () => {
 
     const payload = {
       vars: [
-        { key: "OPENAI_API_KEY", value: "abc" },
+        { key: "MISTRAL_API_KEY", value: "abc" },
         { key: "PORT", value: "3000" },
         { key: "GITHUB_WORKSPACE_REPO", value: "changed/repo" },
       ],
@@ -280,7 +281,7 @@ describe("server/routes/system", () => {
     const app = createApp(deps);
 
     const res = await request(app).put("/api/env").send({
-      vars: [{ key: "OPENAI_API_KEY", value: "same" }],
+      vars: [{ key: "MISTRAL_API_KEY", value: "same" }],
     });
 
     expect(res.status).toBe(200);
@@ -296,12 +297,12 @@ describe("server/routes/system", () => {
     const app = createApp(deps);
 
     const res = await request(app).put("/api/env").send({
-      vars: [{ key: "OPENAI_API_KEY", value: "same" }],
+      vars: [{ key: "MISTRAL_API_KEY", value: "same" }],
     });
 
     expect(res.status).toBe(200);
     expect(deps.writeEnvFile).toHaveBeenCalledWith([
-      { key: "OPENAI_API_KEY", value: "same" },
+      { key: "MISTRAL_API_KEY", value: "same" },
       { key: "ANTHROPIC_TOKEN", value: "hidden-token" },
     ]);
   });
@@ -324,11 +325,11 @@ describe("server/routes/system", () => {
     );
 
     const putRes = await request(app).put("/api/env").send({
-      vars: [{ key: "OPENAI_API_KEY", value: "same" }],
+      vars: [{ key: "MISTRAL_API_KEY", value: "same" }],
     });
     expect(putRes.status).toBe(200);
     expect(deps.writeEnvFile).toHaveBeenCalledWith([
-      { key: "OPENAI_API_KEY", value: "same" },
+      { key: "MISTRAL_API_KEY", value: "same" },
       { key: "SLACK_BOT_TOKEN", value: "xoxb-hidden" },
       { key: "SLACK_APP_TOKEN", value: "xapp-hidden" },
     ]);
@@ -348,16 +349,16 @@ describe("server/routes/system", () => {
     ).toBe(false);
 
     const putRes = await request(app).put("/api/env").send({
-      vars: [{ key: "OPENAI_API_KEY", value: "same" }],
+      vars: [{ key: "MISTRAL_API_KEY", value: "same" }],
     });
     expect(putRes.status).toBe(200);
     expect(deps.writeEnvFile).toHaveBeenCalledWith([
-      { key: "OPENAI_API_KEY", value: "same" },
+      { key: "MISTRAL_API_KEY", value: "same" },
       { key: "WHATSAPP_OWNER_NUMBER", value: "+15551234567" },
     ]);
   });
 
-  it("syncs API-key auth profiles from known env vars on save", async () => {
+  it("drops account-managed AI keys on save and never syncs them to auth profiles", async () => {
     const deps = createSystemDeps();
     const app = createApp(deps);
 
@@ -367,10 +368,9 @@ describe("server/routes/system", () => {
 
     expect(res.status).toBe(200);
     expect(deps.authProfiles.getEnvVarForApiKeyProvider).toHaveBeenCalledWith("openai");
-    expect(deps.authProfiles.upsertApiKeyProfileForEnvVar).toHaveBeenCalledWith(
-      "openai",
-      "sk-test-123",
-    );
+    expect(deps.authProfiles.upsertApiKeyProfileForEnvVar).not.toHaveBeenCalled();
+    expect(deps.authProfiles.removeApiKeyProfileForEnvVar).toHaveBeenCalledWith("openai");
+    expect(deps.writeEnvFile).toHaveBeenCalledWith([]);
   });
 
   it("removes mirrored auth profile when synced env var is cleared", async () => {

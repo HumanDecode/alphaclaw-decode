@@ -16,7 +16,7 @@ const mkApp = (root, extra = {}) => {
     status: 200,
     json: async () => ({ access_token: "h.e30.s", refresh_token: FAKE + "-refresh", expires_in: 3600 }),
   }));
-  const reg = register(app, { force: true, root, requireTmpfs: false, origin: kOrigin, fetch: fetchImpl, env: {}, runtime: false, noTimer: true, ...extra });
+  const reg = register(app, { storeDir: path.join(root, "store"), dataDir: root, origin: kOrigin, fetch: fetchImpl, env: {}, runtime: false, noTimer: true, ...extra });
   return { app, fetchImpl, reg };
 };
 const post = (app, body) => request(app).post("/api/models/preview-accounts").set("Origin", kOrigin).send(body);
@@ -26,9 +26,14 @@ describe("preview provider account bundles", () => {
   beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "pa-")); });
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  it("does not register outside the staging service", () => {
+  it("registers on any instance; writes need an Origin matching the request host", async () => {
     const app = express();
-    expect(register(app, { env: { RAILWAY_SERVICE_ID: "prod" } })).toBeNull();
+    app.use(express.json());
+    expect(register(app, { storeDir: path.join(root, "store"), dataDir: root, env: { RAILWAY_SERVICE_ID: "prod" }, runtime: false, noTimer: true })).not.toBeNull();
+    const body = { action: "create", name: "A", company: "Human Decode", provider: "Gemini" };
+    expect((await request(app).post("/api/models/preview-accounts").set("Host", "a.example").set("Origin", "https://b.example").send(body)).status).toBe(403);
+    expect((await request(app).post("/api/models/preview-accounts").set("Host", "a.example").send(body)).status).toBe(403);
+    expect((await request(app).post("/api/models/preview-accounts").set("Host", "a.example").set("Origin", "https://a.example").send(body)).status).toBe(200);
   });
 
   it("creates bundles and sets slots independently without readback", async () => {
@@ -49,7 +54,7 @@ describe("preview provider account bundles", () => {
     expect(c.body.accounts[0].slots.api_key.set).toBe(false);
   });
 
-  it("rejects writes without the staging origin", async () => {
+  it("rejects writes without the configured origin", async () => {
     const { app } = mkApp(root);
     const r = await request(app).post("/api/models/preview-accounts").send({ action: "create" });
     expect(r.status).toBe(403);
@@ -126,107 +131,40 @@ describe("preview provider account bundles", () => {
     expect(removed.body.assignments.luxo.Gemini.account).toBe(fb);
   });
 
-  it("one-time guard: migrates v3 once, never rewrites on restart, stops on mismatch", async () => {
-    for (const v of ["v1", "v2"]) {
-      fs.mkdirSync(path.join(root, "hd-models-preview-" + v));
-      fs.writeFileSync(path.join(root, "hd-models-preview-" + v, "accounts"), "{}");
-    }
-    fs.mkdirSync(path.join(root, "hd-models-preview-v3"));
-    const acct = { id: "a1", name: "Old", company: "Human Decode", provider: "Anthropic", slots: { api_key: { secret: FAKE, setAt: 1 } } };
-    const gem = { id: "g1", name: "OldG", company: "Human Decode", provider: "Gemini", slots: { api_key: { secret: FAKE, setAt: 1 } } };
-    const v3 = { schema: 3, accounts: [acct, gem], pairs: { main: {
-      primary: { model: "Claude Opus", account: "a1", provider: "Anthropic" },
-      secondary: { model: "Gemini Pro", account: "g1", provider: "Gemini" } } } };
-    fs.writeFileSync(path.join(root, "hd-models-preview-v3", "accounts"), JSON.stringify(v3));
-    fs.writeFileSync(path.join(root, "unrelated"), "keep");
+  it("persists on the data volume: 0700/0600, survives re-registration untouched, mismatch stops", async () => {
     let { app } = mkApp(root);
-    const first = await request(app).get("/api/models/preview-accounts");
-    expect(first.status).toBe(200);
-    expect(first.body.accounts.map((a) => a.name)).toEqual(["Old", "OldG"]);
-    expect(first.body.assignments.main).toEqual({ OpenAI: null, Anthropic: { account: "a1", ready: true }, Gemini: { account: "g1", ready: true } });
-    expect(JSON.stringify(first.body)).not.toContain(FAKE);
-    for (const v of ["v1", "v2", "v3"]) expect(fs.existsSync(path.join(root, "hd-models-preview-" + v))).toBe(false);
-    expect(fs.readFileSync(path.join(root, "unrelated"), "utf8")).toBe("keep");
-    const file = path.join(root, "hd-models-preview-v6", "accounts");
-    const stored = JSON.parse(fs.readFileSync(file, "utf8"));
-    expect(stored.schema).toBe(6);
-    expect(stored).toMatchObject({ models: {}, apiApprovals: {}, sharedDefaults: {} });
-    expect(stored.pairs).toBeUndefined();
-    expect(JSON.stringify(stored.assignments)).not.toMatch(/model|credential/);
+    const id = (await post(app, { action: "create", name: "HD Claude", company: "Human Decode", provider: "Anthropic" })).body.created;
+    await post(app, { action: "setSlot", id, slot: "setup_token", secret: FAKE });
+    const dir = path.join(root, "store");
+    const file = path.join(dir, "accounts");
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
     const before = { body: fs.readFileSync(file, "utf8"), mtime: fs.statSync(file).mtimeMs };
     for (let i = 0; i < 2; i++) {
       ({ app } = mkApp(root));
-      expect((await request(app).get("/api/models/preview-accounts")).body.accounts).toHaveLength(2);
+      const g = await request(app).get("/api/models/preview-accounts");
+      expect(g.body.accounts.map((a) => a.name)).toEqual(["HD Claude"]);
+      expect(JSON.stringify(g.body)).not.toContain(FAKE);
     }
     expect(fs.readFileSync(file, "utf8")).toBe(before.body);
     expect(fs.statSync(file).mtimeMs).toBe(before.mtime);
-    // A v3 store reappearing after migration is ignored, not re-imported.
-    fs.mkdirSync(path.join(root, "hd-models-preview-v3"));
-    fs.writeFileSync(path.join(root, "hd-models-preview-v3", "accounts"), JSON.stringify({ ...v3, accounts: [] }));
-    ({ app } = mkApp(root));
-    expect((await request(app).get("/api/models/preview-accounts")).body.accounts).toHaveLength(2);
-    expect(fs.readFileSync(file, "utf8")).toBe(before.body);
     fs.writeFileSync(file, JSON.stringify({ schema: 99, accounts: [], assignments: {} }));
     ({ app } = mkApp(root));
     expect((await request(app).get("/api/models/preview-accounts")).status).toBe(503);
     expect(JSON.parse(fs.readFileSync(file, "utf8")).schema).toBe(99);
   });
 
-  it("migrates a v2 store when no v3 exists", async () => {
-    fs.mkdirSync(path.join(root, "hd-models-preview-v2"));
-    const acct = { id: "o1", name: "OpenAI old", company: "Full Beaker", provider: "OpenAI", slots: { api_key: { secret: FAKE, setAt: 1 } } };
-    const v2 = { schema: 2, accounts: [acct], pairs: { luxo: {
-      primary: { model: "GPT-5", account: "o1", provider: "OpenAI", credential: "api_key" },
-      secondary: { model: "Gemini Pro", account: "missing", provider: "Gemini", credential: "api_key" } } } };
-    fs.writeFileSync(path.join(root, "hd-models-preview-v2", "accounts"), JSON.stringify(v2));
+  it("clear all removes every account, selection and default; extra fields refused", async () => {
     const { app } = mkApp(root);
-    const r = await request(app).get("/api/models/preview-accounts");
-    expect(r.body.assignments.luxo).toEqual({ OpenAI: { account: "o1", ready: true }, Anthropic: null, Gemini: null });
-  });
-
-  it("migrates v4 once into v6, keeping accounts and assignments, models empty", async () => {
-    fs.mkdirSync(path.join(root, "hd-models-preview-v4"));
-    const acct = { id: "c1", name: "Claude HD", company: "Human Decode", provider: "Anthropic", slots: { setup_token: { secret: FAKE, setAt: 1 } } };
-    const v4 = { schema: 4, accounts: [acct], assignments: { main: { OpenAI: null, Anthropic: "c1", Gemini: null } } };
-    fs.writeFileSync(path.join(root, "hd-models-preview-v4", "accounts"), JSON.stringify(v4));
-    let { app } = mkApp(root);
-    const r = await request(app).get("/api/models/preview-accounts");
-    expect(r.body.assignments.main.Anthropic).toEqual({ account: "c1", ready: true });
-    expect(r.body.models).toEqual({});
-    expect(fs.existsSync(path.join(root, "hd-models-preview-v4"))).toBe(false);
-    const file = path.join(root, "hd-models-preview-v6", "accounts");
-    const before = fs.readFileSync(file, "utf8");
-    fs.mkdirSync(path.join(root, "hd-models-preview-v4"));
-    fs.writeFileSync(path.join(root, "hd-models-preview-v4", "accounts"), JSON.stringify({ ...v4, accounts: [] }));
-    ({ app } = mkApp(root));
-    expect((await request(app).get("/api/models/preview-accounts")).body.accounts).toHaveLength(1);
-    expect(fs.readFileSync(file, "utf8")).toBe(before);
-  });
-
-  it("migrates v5 into v6: a feature choice becomes that provider's shared default", async () => {
-    fs.mkdirSync(path.join(root, "hd-models-preview-v5"));
-    const o = { id: "o1", name: "HD OpenAI", company: "Human Decode", provider: "OpenAI", slots: { api_key: { secret: FAKE, setAt: 1 } } };
-    const v5 = { schema: 5, accounts: [o], assignments: {}, models: { main: { primary: "openai/x", secondary: null } }, apiApprovals: {}, shared: { TTS: "o1", Embeddings: "o1" } };
-    fs.writeFileSync(path.join(root, "hd-models-preview-v5", "accounts"), JSON.stringify(v5));
-    const { app } = mkApp(root);
-    const r = await request(app).get("/api/models/preview-accounts");
-    expect(r.body.sharedDefaults).toEqual({ OpenAI: "o1", Anthropic: null, Gemini: null });
-    expect(r.body.models.main.primary).toBe("openai/x");
-    expect(fs.existsSync(path.join(root, "hd-models-preview-v5"))).toBe(false);
-    expect(JSON.stringify(r.body)).not.toContain(FAKE);
-  });
-
-  it("empty store: creates v6 once; malformed v3 stops without creating v6", async () => {
-    let { app } = mkApp(root);
-    expect((await request(app).get("/api/models/preview-accounts")).body).toMatchObject({ accounts: [], assignments: {} });
-    const root2 = fs.mkdtempSync(path.join(os.tmpdir(), "pa-"));
-    try {
-      fs.mkdirSync(path.join(root2, "hd-models-preview-v3"));
-      fs.writeFileSync(path.join(root2, "hd-models-preview-v3", "accounts"), JSON.stringify({ schema: 7 }));
-      ({ app } = mkApp(root2));
-      expect((await request(app).get("/api/models/preview-accounts")).status).toBe(503);
-      expect(fs.existsSync(path.join(root2, "hd-models-preview-v6", "accounts"))).toBe(false);
-      expect(fs.existsSync(path.join(root2, "hd-models-preview-v3", "accounts"))).toBe(true);
-    } finally { fs.rmSync(root2, { recursive: true, force: true }); }
+    const g = (await post(app, { action: "create", name: "HD Gemini", company: "Human Decode", provider: "Gemini" })).body.created;
+    await post(app, { action: "setSlot", id: g, slot: "api_key", secret: FAKE });
+    await post(app, { action: "sharedDefault", provider: "Gemini", account: g });
+    await post(app, { action: "assign", agent: "main", accounts: { Gemini: g } });
+    expect((await post(app, { action: "clearAll", id: g })).status).toBe(400);
+    const r = await post(app, { action: "clearAll" });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ accounts: [], assignments: {}, models: {}, apiApprovals: {} });
+    expect(r.body.sharedDefaults).toEqual({ OpenAI: null, Anthropic: null, Gemini: null });
+    expect(fs.readFileSync(path.join(root, "store", "accounts"), "utf8")).not.toContain(FAKE);
   });
 });
