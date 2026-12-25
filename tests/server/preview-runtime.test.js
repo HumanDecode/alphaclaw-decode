@@ -102,9 +102,10 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(m.profiles["openai:preview-0"]).toBeDefined(); // unrelated profile kept
     expect(m.order).toEqual({ anthropic: [sub], google: [gapi] });
     expect(cfg().agents.entries.main.model).toEqual({ primary: "anthropic/claude-x", fallbacks: ["google/gemini-x"] });
-    // Luxo has no account yet: main's managed providers are blocked for it (explicit empty order).
+    // Luxo has no account yet: every provider main holds (managed or gateway login) is
+    // blocked for it with an explicit empty order.
     let l = readDb(db("luxo"));
-    expect(l.order).toEqual({ anthropic: [], google: [] });
+    expect(l.order).toEqual({ openai: [], anthropic: [], google: [] });
     expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
     expect(cfg().agents.entries.luxo.model).toBeUndefined();
 
@@ -113,7 +114,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     l = readDb(db("luxo"));
     const fsub = Object.keys(l.profiles).find((k) => /^anthropic:hdp-.*-sub$/.test(k));
     expect(Object.keys(l.profiles).filter((k) => k.includes(":hdp-"))).toEqual([fsub]);
-    expect(l.order).toEqual({ anthropic: [fsub], google: [] });
+    expect(l.order).toEqual({ openai: [], anthropic: [fsub], google: [] });
     expect(cfg().agents.entries.luxo.model).toEqual({ primary: "anthropic/claude-y", fallbacks: [] });
     // Runtime summary exposes ids/types only.
     const g = await request(app).get("/api/models/preview-accounts");
@@ -160,13 +161,13 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(m.order).toBeUndefined();
     expect(cfg().agents.entries.main.model).toEqual({ primary: "openai/gpt-x" });
     l = readDb(db("luxo"));
-    expect(l.order).toEqual({ anthropic: [fsub] }); // google block lifted: main no longer holds managed google profiles
+    expect(l.order).toEqual({ openai: [], anthropic: [fsub] }); // google lifted: main holds no google profile; openai stays blocked (gateway login in main)
     // Removing the FB account clears Luxo fully.
     await post(app, { action: "remove", id: fbc });
     await asg("luxo", { accounts: {}, models: null });
     l = readDb(db("luxo"));
     expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
-    expect(l.order).toBeUndefined();
+    expect(l.order).toEqual({ openai: [] });
     expect(cfg().agents.entries.luxo.model).toBeUndefined();
 
     // No secret in any response or in openclaw.json.
@@ -198,7 +199,7 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     for (const a of ["main", "luxo"]) {
       const d = readDb(db(a));
       expect(Object.keys(d.profiles).filter((k) => k.includes(":hdp-") || k.endsWith(":default"))).toEqual([]);
-      expect(d.order).toBeUndefined();
+      expect(JSON.stringify(d.order || {})).not.toContain("hdp-");
     }
     // Changing the default updates the feature key; clearing OpenAI hands TTS/embeddings to Gemini.
     await post(app, { action: "sharedDefault", provider: "OpenAI", account: hdo2 });
@@ -217,6 +218,16 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(c2.secrets).toBeUndefined();
     expect(fs.existsSync(sf)).toBe(false);
     expect(JSON.stringify(c2)).not.toContain(FAKE);
+    expect(bodies.join("\n")).not.toContain(FAKE);
+  });
+
+  it("blocks a gateway login in main's store for other agents without an account", async () => {
+    seedDb(db("main"), { ...fixture, "anthropic:manual": { type: "token", provider: "anthropic", token: FAKE + "-gw" } });
+    const { app } = mk();
+    await account(app, "FB Gemini", "Full Beaker", "Gemini", ["api_key"]);
+    const l = readDb(db("luxo"));
+    expect(l.order).toEqual({ openai: [], anthropic: [] });
+    expect(readDb(db("main")).order).toBeUndefined(); // main keeps its own gateway logins when it has no account
     expect(bodies.join("\n")).not.toContain(FAKE);
   });
 
