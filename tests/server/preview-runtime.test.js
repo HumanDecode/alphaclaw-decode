@@ -161,13 +161,13 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(m.order).toBeUndefined();
     expect(cfg().agents.entries.main.model).toEqual({ primary: "openai/gpt-x" });
     l = readDb(db("luxo"));
-    expect(l.order).toEqual({ openai: [], anthropic: [fsub] }); // google lifted: main holds no google profile; openai stays blocked (gateway login in main)
+    expect(l.order).toEqual({ openai: [], anthropic: [fsub], google: [] }); // Telegram 800: non-main None is always an explicit block
     // Removing the FB account clears Luxo fully.
     await post(app, { action: "remove", id: fbc });
     await asg("luxo", { accounts: {}, models: null });
     l = readDb(db("luxo"));
     expect(Object.keys(l.profiles).some((k) => k.includes(":hdp-"))).toBe(false);
-    expect(l.order).toEqual({ openai: [] });
+    expect(l.order).toEqual({ openai: [], anthropic: [], google: [] });
     expect(cfg().agents.entries.luxo.model).toBeUndefined();
 
     // No secret in any response or in openclaw.json.
@@ -226,8 +226,67 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     const { app } = mk();
     await account(app, "FB Gemini", "Full Beaker", "Gemini", ["api_key"]);
     const l = readDb(db("luxo"));
-    expect(l.order).toEqual({ openai: [], anthropic: [] });
+    expect(l.order).toEqual({ openai: [], anthropic: [], google: [] });
     expect(readDb(db("main")).order).toBeUndefined(); // main keeps its own gateway logins when it has no account
+    expect(bodies.join("\n")).not.toContain(FAKE);
+  });
+
+  it("Telegram 800: unmapped agents are blocked; company selector maps an HD agent to only its own accounts (OpenClaw resolver)", async () => {
+    seedDb(db("research"), { ...fixture });
+    seedDb(db("development"), { ...fixture });
+    const c0 = JSON.parse(fs.readFileSync(path.join(oc, "openclaw.json"), "utf8"));
+    c0.agents.entries.development = { name: "Eve", model: { primary: "openai/gpt-x" } };
+    fs.writeFileSync(path.join(oc, "openclaw.json"), JSON.stringify(c0));
+    const { app } = mk();
+    const edna = await account(app, "Edna Claude", "Human Decode", "Anthropic", ["setup_token"]);
+    const eve = await account(app, "Eve Claude", "Human Decode", "Anthropic", ["setup_token", "api_key"]);
+    expect((await post(app, { action: "assign", agent: "main", accounts: { Anthropic: edna } })).status).toBe(200);
+    let v = (await request(app).get("/api/models/preview-accounts")).body;
+    expect(v.catalog.companyNames).toEqual(["Human Decode", "Full Beaker", "Clover", "Honeycomb"]);
+    expect(v.catalog.companies).toMatchObject({ main: "Human Decode", luxo: "Full Beaker", research: null, development: null });
+    // Unmapped: explicit empty orders for all three providers; assign is refused.
+    for (const a of ["research", "development"]) expect(readDb(db(a)).order).toEqual({ openai: [], anthropic: [], google: [] });
+    expect(v.runtime.agents.research).toMatchObject({ mapped: false, company: null, order: { openai: [], anthropic: [], google: [] } });
+    expect((await post(app, { action: "assign", agent: "research", accounts: { Anthropic: edna } })).status).toBe(400);
+    // Selector validation: main fixed, unknown company and unknown agent refused.
+    expect((await post(app, { action: "setCompany", agent: "main", company: "Full Beaker" })).status).toBe(400);
+    expect((await post(app, { action: "setCompany", agent: "research", company: "Acme" })).status).toBe(400);
+    expect((await post(app, { action: "setCompany", agent: "ghost", company: "Human Decode" })).status).toBe(400);
+    expect((await post(app, { action: "setCompany", agent: "research", company: "Clover", extra: 1 })).status).toBe(400);
+    // Map Eve to Human Decode and give her her own account.
+    expect((await post(app, { action: "setCompany", agent: "development", company: "Human Decode" })).status).toBe(200);
+    const fileMap = JSON.parse(fs.readFileSync(path.join(data, ".hd-preview-companies-v1.json"), "utf8"));
+    expect(fileMap).toEqual({ schema: 1, agents: { main: "Human Decode", luxo: "Full Beaker", development: "Human Decode" } });
+    expect((await post(app, { action: "assign", agent: "development", accounts: { Anthropic: eve }, models: { primary: "anthropic/claude-x", secondary: null } })).status).toBe(200);
+    // Models are offered only from Provider accounts: no HD OpenAI account, so an OpenAI model is refused
+    // even though a gateway OpenAI login exists in main's store.
+    expect((await post(app, { action: "assign", agent: "development", accounts: { Anthropic: eve }, models: { primary: "openai/gpt-x", secondary: null } })).status).toBe(400);
+    v = (await request(app).get("/api/models/preview-accounts")).body;
+    expect(v.logins.company["Human Decode"]).toEqual(["Anthropic"]);
+    const eveSub = "anthropic:hdp-" + eve.replace(/-/g, "").slice(0, 8) + "-sub";
+    const ednaSub = "anthropic:hdp-" + edna.replace(/-/g, "").slice(0, 8) + "-sub";
+    expect(readDb(db("development")).order).toEqual({ openai: [], anthropic: [eveSub], google: [] });
+    expect(cfg().agents.entries.development.model).toEqual({ primary: "anthropic/claude-x", fallbacks: [] });
+    // OpenClaw 2026.12.15's own resolver over the agent's store merged with main's (read-through).
+    const dist = path.join(__dirname, "../../node_modules/openclaw/dist");
+    const file = fs.readdirSync(dist).find((f) => /^order-.*\.mjs$/.test(f) && fs.readFileSync(path.join(dist, f), "utf8").includes("function resolveAuthProfileOrder("));
+    const mod = await import(path.join(dist, file));
+    const resolve = Object.values(mod).find((f) => typeof f === "function" && f.name === "resolveAuthProfileOrder");
+    const main = readDb(db("main"));
+    const merged = (a) => { const s = readDb(db(a)); return { version: 1, profiles: { ...main.profiles, ...s.profiles }, order: s.order ?? main.order, usageStats: {} }; };
+    const cfgNow = cfg();
+    const res = (a, provider) => resolve({ cfg: cfgNow, store: merged(a), provider });
+    for (const prov of ["anthropic", "openai", "google"]) expect(res("research", prov)).toEqual([]);
+    expect(res("development", "anthropic")).toEqual([eveSub]);
+    expect(res("development", "openai")).toEqual([]);
+    expect(res("development", "google")).toEqual([]);
+    expect(res("main", "anthropic")).toEqual([ednaSub]);
+    expect(res("main", "anthropic")).not.toContain(eveSub);
+    // Unmapping again drops Eve's selections and blocks her; her baseline model returns.
+    expect((await post(app, { action: "setCompany", agent: "development", company: null })).status).toBe(200);
+    expect(readDb(db("development")).order).toEqual({ openai: [], anthropic: [], google: [] });
+    expect(Object.keys(readDb(db("development")).profiles).some((k) => k.includes(":hdp-"))).toBe(false);
+    expect(cfg().agents.entries.development.model).toEqual({ primary: "openai/gpt-x" });
     expect(bodies.join("\n")).not.toContain(FAKE);
   });
 
