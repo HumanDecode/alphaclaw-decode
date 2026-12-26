@@ -13,6 +13,8 @@ const {
 const {
   ensureLegacyCompatibilityDefaults,
 } = require("../../lib/server/openclaw-config-migrations");
+// Doctor migrates to whatever OpenClaw the release pins (2026.12.20 in DecodeClaw 0.10.2).
+const kInstalledOpenclaw = JSON.parse(fs.readFileSync(path.join(__dirname, "../../node_modules/openclaw/package.json"), "utf8")).version;
 
 const createConfig = (value) => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "alphaclaw-preflight-"));
@@ -50,7 +52,7 @@ describe("server/openclaw-doctor-preflight", () => {
       configPath, stateDir,
       env: { ...process.env, HOME: stateDir, OPENCLAW_HOME: stateDir },
       stdio: "pipe",
-    })).toMatchObject({ ran: true, toVersion: "2026.12.1" });
+    })).toMatchObject({ ran: true, toVersion: kInstalledOpenclaw });
     expect(JSON.parse(fs.readFileSync(configPath, "utf8")).agents?.defaults?.heartbeat).toBeUndefined();
   }, 180_000);
 
@@ -562,7 +564,7 @@ describe("server/openclaw-doctor-preflight", () => {
       });
       const migrated = JSON.parse(fs.readFileSync(configPath, "utf8"));
 
-      expect(result).toMatchObject({ ran: true, toVersion: "2026.12.1" });
+      expect(result).toMatchObject({ ran: true, toVersion: kInstalledOpenclaw });
       expect(migrated.agents.defaults.model.primary).toBe("openai/gpt-5.5");
       expect(migrated.agents.defaults.models["openai/gpt-5.5"]).toMatchObject({
         agentRuntime: { id: "codex" },
@@ -634,7 +636,7 @@ describe("server/openclaw-doctor-preflight", () => {
   });
 
   it(
-    "migrates a versionless valid 2026.7.1 config and validates it with OpenClaw 2026.12.1",
+    "migrates a versionless valid 2026.7.1 config and validates it with the installed OpenClaw",
     () => {
       const stateDir = fs.mkdtempSync(
         path.join(os.tmpdir(), "alphaclaw-versionless-config-"),
@@ -674,9 +676,9 @@ describe("server/openclaw-doctor-preflight", () => {
         ran: true,
         changed: true,
         fromVersion: "unknown",
-        toVersion: "2026.12.1",
+        toVersion: kInstalledOpenclaw,
       });
-      expect(migrated.meta.lastTouchedVersion).toBe("2026.12.1");
+      expect(migrated.meta.lastTouchedVersion).toBe(kInstalledOpenclaw);
       expect(migrated.meta.lastTouchedAt).toBeUndefined();
       expect(migrated.commands.ownerDisplay).toBeUndefined();
       expect(migrated.gateway.tailscale.resetOnExit).toBeUndefined();
@@ -697,7 +699,7 @@ describe("server/openclaw-doctor-preflight", () => {
   );
 
   it(
-    "migrates a valid 2026.7.1 config and validates it with OpenClaw 2026.12.1",
+    "migrates a valid 2026.7.1 config and validates it with the installed OpenClaw",
     () => {
       const stateDir = fs.mkdtempSync(
         path.join(os.tmpdir(), "alphaclaw-legacy-config-"),
@@ -729,7 +731,7 @@ describe("server/openclaw-doctor-preflight", () => {
         ran: true,
         changed: true,
         fromVersion: "2026.7.1",
-        toVersion: "2026.12.1",
+        toVersion: kInstalledOpenclaw,
       });
       expect(fs.existsSync(`${configPath}.bak`)).toBe(true);
       expect(migrated.meta.lastTouchedAt).toBeUndefined();
