@@ -9,6 +9,7 @@ const {
   collectResets,
   rewriteStopText,
   createStopNoticeHook,
+  describeStopForChat,
 } = require("../../lib/plugin/usage-tracker/stop-notice");
 
 const kNow = Date.UTC(2026, 11, 26, 11, 13, 0);
@@ -105,5 +106,12 @@ describe("usage-tracker/stop-notice", () => {
     expect(hook({ payload: stopPayload() }, { sessionKey: "agent:nobody:x" }).payload.text).toMatch(/Reset time unknown\.$/);
     expect(hook({ payload: { text: "Hello" } }, { sessionKey: "agent:luxo:x" })).toBeUndefined();
     expect(hook({ payload: stopPayload() }, { sessionKey: "agent:../../etc:x" }).payload.text).toMatch(/Reset time unknown\.$/);
+
+    // Chat tab: gateway chat error events (pre-start stops) get the same reset line.
+    const chat = describeStopForChat({ errorMessage: "⚠️ Anthropic (claude-opus-5-5) returned a billing error — check your account for subscription or usage limits, then try again.", sessionKey: "agent:luxo:rc-g-1", stateDir: dir, DatabaseSync, nowMs: kNow });
+    expect(chat).toMatch(/billing error[^\n]*\nAnthropic subscription resets Sat 26 Dec, 14:43 CET \(in 2 h 30 min\)\.$/);
+    expect(describeStopForChat({ errorMessage: "socket hang up", sessionKey: "agent:luxo:x", stateDir: dir, DatabaseSync, nowMs: kNow })).toBeNull();
+    expect(describeStopForChat({ errorMessage: "", sessionKey: "agent:luxo:x", stateDir: dir, DatabaseSync })).toBeNull();
+    expect(describeStopForChat({ errorMessage: "Rate limit reached", sessionKey: "agent:luxo:x", stateDir: "", DatabaseSync })).toBe("Rate limit reached\nReset time unknown.");
   });
 });
