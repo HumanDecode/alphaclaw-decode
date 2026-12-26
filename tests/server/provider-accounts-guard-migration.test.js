@@ -44,17 +44,25 @@ const build = (root) => {
   fs.mkdirSync(oc, { recursive: true });
   const entries = Object.fromEntries(kAgents.map((a) => [a, { model: { primary: a === "finance" ? "openai/gpt-6.2-sol" : "anthropic/claude-sonnet-5-5" } }]));
   entries.main.model = { primary: "anthropic/claude-opus-5-5" };
-  fs.writeFileSync(path.join(oc, "openclaw.json"), JSON.stringify({ agents: { defaults: { model: { primary: "openai/gpt-6.2-sol" }, models: {} }, entries }, memory: { search: { remote: { apiKey: CANARY + "-mem" } } } }, null, 2));
+  const envRef = { source: "env", provider: "default", id: "OPENAI_API_KEY" };
+  entries.main.memory = { search: { remote: { apiKey: envRef } } };
+  fs.writeFileSync(path.join(oc, "openclaw.json"), JSON.stringify({ agents: { defaults: { model: { primary: "openai/gpt-6.2-sol" }, models: {} }, entries }, memory: { search: { remote: { apiKey: envRef } } } }, null, 2));
   const shared = {
     "anthropic:default": { type: "api_key", provider: "anthropic", key: CANARY + "-anth-api" },
     "openai:default": { type: "api_key", provider: "openai", key: CANARY + "-oai-api" },
     "google:default": { type: "api_key", provider: "google", key: CANARY + "-gem-api" },
     "anthropic:manual": { type: "token", provider: "anthropic", token: CANARY + "-setup" },
-    "openai:cli-default": { type: "oauth", provider: "openai", access: "a1", refresh: CANARY + "-r1", expires: 4102444800000, accountId: "acct-1" },
-    "openai:codex-cli": { type: "oauth", provider: "openai", access: "a2", refresh: CANARY + "-r2", expires: 4102444000000, accountId: "acct-1" },
+    // Stale copies (state db, September): same ids, older tokens, another account id.
+    "openai:cli-default": { type: "oauth", provider: "openai", access: "a0", refresh: CANARY + "-stale", expires: 1790000000000, accountId: "acct-1" },
+    "openai:codex-cli": { type: "oauth", provider: "openai", access: "a0", refresh: CANARY + "-stale", expires: 1790000000000, accountId: "acct-1" },
   };
-  seedStateDb(path.join(oc, "state", "openclaw.sqlite"), shared, { version: 1, order: { anthropic: ["anthropic:manual", "anthropic:default"] }, lastGood: { openai: "openai:cli-default" } });
-  for (const a of kAgents) seedAgentDb(path.join(oc, "agents", a, "agent", "openclaw-agent.sqlite"), a === "main" ? { "anthropic:manual": shared["anthropic:manual"], "openai:cli-default": shared["openai:cli-default"] } : {}, a === "main" ? { version: 1, order: { anthropic: ["anthropic:manual", "anthropic:default"] } } : { version: 1 });
+  const live = {
+    "anthropic:manual": shared["anthropic:manual"],
+    "openai:cli-default": { type: "oauth", provider: "openai", access: "a1", refresh: CANARY + "-r1", expires: 4102444800000, accountId: "acct-2" },
+    "openai:codex-cli": { type: "oauth", provider: "openai", access: "a2", refresh: CANARY + "-r2", expires: 4102444000000, accountId: "acct-3" },
+  };
+  seedStateDb(path.join(oc, "state", "openclaw.sqlite"), shared, { version: 1, order: { anthropic: ["anthropic:manual", "anthropic:default"] }, lastGood: { anthropic: "anthropic:default", openai: "openai:cli-default" } });
+  for (const a of kAgents) seedAgentDb(path.join(oc, "agents", a, "agent", "openclaw-agent.sqlite"), a === "main" ? live : {}, a === "main" ? { version: 1, order: { anthropic: ["anthropic:manual", "anthropic:default"] }, lastGood: { anthropic: "anthropic:manual", openai: "openai:cli-default" } } : { version: 1 });
   fs.writeFileSync(path.join(root, ".env"), `ANTHROPIC_API_KEY=${CANARY}-anth-api\nOPENAI_API_KEY=${CANARY}-oai-api\nGEMINI_API_KEY=${CANARY}-gem-api\n`);
   return oc;
 };
@@ -128,10 +136,14 @@ describe("0.10.2 startup migration (production-shaped fixture)", () => {
       ["Human Decode", "Anthropic", "api_key+setup_token"],
       ["Human Decode", "Gemini", "api_key"],
       ["Human Decode", "OpenAI", "api_key+codex_oauth"],
+      ["Human Decode", "OpenAI", "codex_oauth"],
     ]);
-    // Same Codex account twice -> one slot, the lastGood login.
-    const oai = st.accounts.find((a) => a.provider === "OpenAI");
-    expect(oai.slots.codex_oauth.refresh).toBe(CANARY + "-r1");
+    // Live (main) Codex logins win over the stale state-db copies; lastGood first.
+    const oai = st.accounts.filter((a) => a.provider === "OpenAI");
+    expect(oai[0].slots.codex_oauth.refresh).toBe(CANARY + "-r1");
+    expect(oai[0].slots.api_key).toBeTruthy();
+    expect(oai[1].slots.codex_oauth.refresh).toBe(CANARY + "-r2");
+    expect(JSON.stringify(st)).not.toContain(CANARY + "-stale");
     const companies = JSON.parse(fs.readFileSync(path.join(root, ".hd-preview-companies-v1.json"), "utf8")).agents;
     for (const a of kAgents) expect(companies[a]).toBe(a === "luxo" ? "Full Beaker" : "Human Decode");
     expect(Object.keys(st.assignments).sort()).toEqual(kAgents.filter((a) => a !== "luxo").sort());
@@ -151,6 +163,9 @@ describe("0.10.2 startup migration (production-shaped fixture)", () => {
     expect(w.profiles[w.order.anthropic[0]].token).toBe(CANARY + "-setup");
     // Shared features on the imported keys through the file ref; no secrets in logs.
     expect(cfg.memory.search.remote.apiKey.provider).toBe("hdpreview");
+    // Main's agent-level override pointed at env OPENAI_API_KEY; now at the shared ref.
+    expect(cfg.agents.entries.main.memory.search.remote.apiKey.provider).toBe("hdpreview");
+    expect(JSON.stringify(cfg)).not.toMatch(/"source":"env","provider":"default","id":"(OPENAI|ANTHROPIC|GEMINI)_API_KEY"/);
     expect(cfg.tts.provider).toBe("openai");
     expect(cfg.plugins.entries.google.config.webSearch.apiKey.provider).toBe("hdpreview");
     expect(logs.join("\n")).not.toContain(CANARY);
