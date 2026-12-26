@@ -57,7 +57,7 @@ const build = (root) => {
     "openai:codex-cli": { type: "oauth", provider: "openai", access: "a0", refresh: CANARY + "-stale", expires: 1790000000000, accountId: "acct-1" },
   };
   const live = {
-    "anthropic:manual": shared["anthropic:manual"],
+    "anthropic:manual": { type: "token", provider: "anthropic", token: CANARY + "-setup-main" },
     "openai:cli-default": { type: "oauth", provider: "openai", access: "a1", refresh: CANARY + "-r1", expires: 4102444800000, accountId: "acct-2" },
     "openai:codex-cli": { type: "oauth", provider: "openai", access: "a2", refresh: CANARY + "-r2", expires: 4102444000000, accountId: "acct-3" },
   };
@@ -132,18 +132,27 @@ describe("0.10.2 startup migration (production-shaped fixture)", () => {
     expect(r.status).toBe("migrated");
     expect(feature).toBe(true);
     const st = JSON.parse(fs.readFileSync(path.join(root, ".provider-accounts", "accounts"), "utf8"));
-    expect(st.accounts.map((a) => [a.company, a.provider, Object.keys(a.slots).sort().join("+")]).sort()).toEqual([
-      ["Human Decode", "Anthropic", "api_key+setup_token"],
-      ["Human Decode", "Gemini", "api_key"],
-      ["Human Decode", "OpenAI", "api_key+codex_oauth"],
-      ["Human Decode", "OpenAI", "codex_oauth"],
+    expect(st.accounts.map((a) => [a.name, Object.keys(a.slots).sort().join("+")]).sort()).toEqual([
+      ["Human Decode Anthropic (imported, main)", "api_key+setup_token"],
+      ["Human Decode Anthropic (imported, shared)", "api_key+setup_token"],
+      ["Human Decode Gemini (imported, shared)", "api_key"],
+      ["Human Decode OpenAI (imported, main) 2", "codex_oauth"],
+      ["Human Decode OpenAI (imported, main)", "api_key+codex_oauth"],
+      ["Human Decode OpenAI (imported, shared)", "api_key+codex_oauth"],
     ]);
-    // Live (main) Codex logins win over the stale state-db copies; lastGood first.
-    const oai = st.accounts.filter((a) => a.provider === "OpenAI");
-    expect(oai[0].slots.codex_oauth.refresh).toBe(CANARY + "-r1");
-    expect(oai[0].slots.api_key).toBeTruthy();
-    expect(oai[1].slots.codex_oauth.refresh).toBe(CANARY + "-r2");
-    expect(JSON.stringify(st)).not.toContain(CANARY + "-stale");
+    const byName = (n) => st.accounts.find((a) => a.name === n);
+    expect(byName("Human Decode Anthropic (imported, main)").slots.setup_token.secret).toBe(CANARY + "-setup-main");
+    expect(byName("Human Decode Anthropic (imported, shared)").slots.setup_token.secret).toBe(CANARY + "-setup");
+    expect(byName("Human Decode OpenAI (imported, main)").slots.codex_oauth.refresh).toBe(CANARY + "-r1");
+    expect(byName("Human Decode OpenAI (imported, main) 2").slots.codex_oauth.refresh).toBe(CANARY + "-r2");
+    // Same Codex account twice in the shared store -> one slot.
+    expect(byName("Human Decode OpenAI (imported, shared)").slots.codex_oauth.refresh).toBe(CANARY + "-stale");
+    // Same credentials as before: main on its own logins, every other agent on the shared ones.
+    expect(st.assignments.main.Anthropic).toBe(byName("Human Decode Anthropic (imported, main)").id);
+    expect(st.assignments.main.OpenAI).toBe(byName("Human Decode OpenAI (imported, main)").id);
+    expect(st.assignments.main.Gemini).toBe(byName("Human Decode Gemini (imported, shared)").id);
+    expect(st.assignments.research.Anthropic).toBe(byName("Human Decode Anthropic (imported, shared)").id);
+    expect(st.assignments.finance.OpenAI).toBe(byName("Human Decode OpenAI (imported, shared)").id);
     const companies = JSON.parse(fs.readFileSync(path.join(root, ".hd-preview-companies-v1.json"), "utf8")).agents;
     for (const a of kAgents) expect(companies[a]).toBe(a === "luxo" ? "Full Beaker" : "Human Decode");
     expect(Object.keys(st.assignments).sort()).toEqual(kAgents.filter((a) => a !== "luxo").sort());
