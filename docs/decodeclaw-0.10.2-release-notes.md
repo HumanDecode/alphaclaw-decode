@@ -9,7 +9,7 @@ Status: release candidate. Not merged, not deployed to production.
 - **Subscription first, then the secondary model.** When a subscription runs out (billing, `subscription_limit` or a rate-limit cooldown), OpenClaw skips that candidate and moves to the agent's secondary model, on that agent's own account. If the secondary is also unavailable, the run stops and the notice gives the reset time, or says it is unknown. An API key is used only in two cases: the account has no subscription, or the one-time approval (24 h) is on.
 - **Env keys.** Once the feature is on, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and `GEMINI_API_KEY` are removed from the gateway env and are no longer synced to `<provider>:default` profiles. `/data/.env` itself is not modified, so a rollback still has them.
 - **Shared features.** Embeddings, TTS and Gemini web search get their keys from the shared-default account, through a file SecretRef.
-- **Stop notices.** Channel and Chat-tab stop notices say when the subscription resets.
+- **Stop notices.** Channel and Chat-tab stop notices say when the subscription resets. For Edna (main), the notice reads main's own assigned subscription order rather than the gateway's legacy shared logins, so an exhausted Anthropic subscription is listed too (staging, Telegram 850).
 
 ## One-time migration on first boot
 

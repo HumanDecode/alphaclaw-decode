@@ -114,4 +114,28 @@ describe("usage-tracker/stop-notice", () => {
     expect(describeStopForChat({ errorMessage: "", sessionKey: "agent:luxo:x", stateDir: dir, DatabaseSync })).toBeNull();
     expect(describeStopForChat({ errorMessage: "Rate limit reached", sessionKey: "agent:luxo:x", stateDir: "", DatabaseSync })).toBe("Rate limit reached\nReset time unknown.");
   });
+  it("main: its own assigned order wins over the gateway's legacy shared order (Telegram 850)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alphaclaw-stop-notice-main-"));
+    writeAgentState(dir, "main", {
+      order: { anthropic: ["anthropic:hdp-main-sub"], openai: ["openai:hdp-main-sub"] },
+      usageStats: {
+        "anthropic:hdp-main-sub": { blockedUntil: kReset, blockedReason: "subscription_limit", disabledUntil: kReset, disabledReason: "billing" },
+        "openai:hdp-main-sub": { blockedUntil: kReset, blockedReason: "subscription_limit", disabledUntil: kReset, disabledReason: "billing" },
+      },
+    });
+    fs.mkdirSync(path.join(dir, "state"), { recursive: true });
+    const sdb = new DatabaseSync(path.join(dir, "state", "openclaw.sqlite"));
+    sdb.exec("CREATE TABLE config_machine_state (state_key TEXT PRIMARY KEY, value_json TEXT)");
+    sdb.prepare("INSERT INTO config_machine_state VALUES (?, ?)").run("authProfiles.state", JSON.stringify({
+      order: { anthropic: ["anthropic:manual", "anthropic:default"], google: ["google:g"] },
+      usageStats: { "anthropic:manual": { lastUsed: kNow - 1000 }, "google:g": { blockedUntil: kReset + 7200e3, blockedReason: "subscription_limit" } },
+    }));
+    sdb.close();
+    const hook = createStopNoticeHook({ stateDir: dir, DatabaseSync, now: () => kNow });
+    const text = hook({ payload: stopPayload() }, { sessionKey: "agent:main:main" }).payload.text;
+    expect(text).toContain("\nAnthropic subscription resets Sat 26 Dec, 13:43 UTC (in 2 h 30 min); OpenAI subscription resets Sat 26 Dec, 13:43 UTC (in 2 h 30 min); Gemini subscription resets");
+    const chat = describeStopForChat({ errorMessage: "⚠️ The AI service reported a billing problem.", sessionKey: "agent:main:x", stateDir: dir, DatabaseSync, nowMs: kNow });
+    expect(chat).toMatch(/Anthropic subscription resets Sat 26 Dec, 13:43 UTC/);
+  });
+
 });
