@@ -4,6 +4,8 @@ const path = require("path");
 const express = require("express");
 const request = require("supertest");
 const register = require("../../lib/server/routes/preview-accounts");
+const { declareInstance } = require("../../lib/server/provider-accounts-instance");
+const declare = (root) => { fs.writeFileSync(path.join(root, "openclaw.json"), "{}"); declareInstance({ dataDir: root, openclawDir: root, env: { ALPHACLAW_INSTANCE_SERVER: String(process.pid) } }); };
 
 const kOrigin = "https://staging.test";
 const FAKE = "FAKE-canary-7f3a";
@@ -16,20 +18,20 @@ const mkApp = (root, extra = {}) => {
     status: 200,
     json: async () => ({ access_token: "h.e30.s", refresh_token: FAKE + "-refresh", expires_in: 3600 }),
   }));
-  const reg = register(app, { storeDir: path.join(root, "store"), dataDir: root, origin: kOrigin, fetch: fetchImpl, env: {}, runtime: false, noTimer: true, ...extra });
+  const reg = register(app, { storeDir: path.join(root, "store"), dataDir: root, openclawDir: root, featureOn: true, origin: kOrigin, fetch: fetchImpl, env: {}, runtime: false, noTimer: true, ...extra });
   return { app, fetchImpl, reg };
 };
 const post = (app, body) => request(app).post("/api/models/preview-accounts").set("Origin", kOrigin).send(body);
 
 describe("preview provider account bundles", () => {
   let root;
-  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "pa-")); });
+  beforeEach(() => { root = fs.mkdtempSync(path.join(os.tmpdir(), "pa-")); declare(root); });
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
   it("registers on any instance; writes need an Origin matching the request host", async () => {
     const app = express();
     app.use(express.json());
-    expect(register(app, { storeDir: path.join(root, "store"), dataDir: root, env: { RAILWAY_SERVICE_ID: "prod" }, runtime: false, noTimer: true })).not.toBeNull();
+    expect(register(app, { storeDir: path.join(root, "store"), dataDir: root, openclawDir: root, featureOn: true, env: { RAILWAY_SERVICE_ID: "prod" }, runtime: false, noTimer: true })).not.toBeNull();
     const body = { action: "create", name: "A", company: "Human Decode", provider: "Gemini" };
     expect((await request(app).post("/api/models/preview-accounts").set("Host", "a.example").set("Origin", "https://b.example").send(body)).status).toBe(403);
     expect((await request(app).post("/api/models/preview-accounts").set("Host", "a.example").send(body)).status).toBe(403);

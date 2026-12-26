@@ -6,6 +6,7 @@ const request = require("supertest");
 const { DatabaseSync } = require("node:sqlite");
 const register = require("../../lib/server/routes/preview-accounts");
 const rtMod = require("../../lib/server/preview-runtime");
+const { declareInstance } = require("../../lib/server/provider-accounts-instance");
 
 const kOrigin = "https://staging.test";
 const FAKE = "FAKE-rt-canary-91c2";
@@ -38,7 +39,8 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
   const mk = () => {
     const app = express();
     app.use(express.json());
-    const reg = register(app, { storeDir: shm, origin: kOrigin, env: {}, noTimer: true, openclawDir: oc, dataDir: data });
+    declareInstance({ dataDir: data, openclawDir: oc, env: { ALPHACLAW_INSTANCE_SERVER: String(process.pid) } });
+    const reg = register(app, { storeDir: shm, origin: kOrigin, env: {}, noTimer: true, openclawDir: oc, dataDir: data, featureOn: true });
     return { app, reg };
   };
   const post = async (app, body) => {
@@ -354,7 +356,9 @@ describe("preview runtime wiring (stop-and-ask, company isolation)", () => {
     expect(bodies.join("\n")).not.toContain(FAKE);
   });
 
-  it("account-managed env keys: same rule on every instance", () => {
+  it("account-managed env keys: same rule on every instance once the feature is on", () => {
+    rtMod.setAccountsFeature(true);
+    afterAll(() => rtMod.setAccountsFeature(false));
     const env = { RAILWAY_SERVICE_ID: "any", ANTHROPIC_API_KEY: "x", OPENAI_API_KEY: "y", GEMINI_API_KEY: "z", ELEVENLABS_API_KEY: "e" };
     expect(rtMod.stripAccountManagedEnv(env)).toEqual({ RAILWAY_SERVICE_ID: "any", ELEVENLABS_API_KEY: "e" });
     expect(rtMod.stripAccountManagedEnv({ ANTHROPIC_API_KEY: "x" })).toEqual({});

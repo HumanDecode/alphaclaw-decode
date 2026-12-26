@@ -1065,4 +1065,6 @@ try {
 // ---------------------------------------------------------------------------
 
 console.log("[alphaclaw] Setup complete -- starting server");
+// Provider accounts instance guard: only this process may declare and write the instance.
+process.env.ALPHACLAW_INSTANCE_SERVER = String(process.pid);
 require("../lib/server.js");

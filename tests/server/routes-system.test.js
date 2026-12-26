@@ -184,6 +184,8 @@ describe("server/routes/system", () => {
   });
 
   it("merges known vars and custom vars on GET /api/env", async () => {
+    require("../../lib/server/preview-runtime").setAccountsFeature(true);
+    onTestFinished(() => require("../../lib/server/preview-runtime").setAccountsFeature(false));
     const deps = createSystemDeps();
     deps.readEnvFile.mockReturnValue([
       { key: "MISTRAL_API_KEY", value: "abc" },
@@ -359,6 +361,8 @@ describe("server/routes/system", () => {
   });
 
   it("drops account-managed AI keys on save and never syncs them to auth profiles", async () => {
+    require("../../lib/server/preview-runtime").setAccountsFeature(true);
+    onTestFinished(() => require("../../lib/server/preview-runtime").setAccountsFeature(false));
     const deps = createSystemDeps();
     const app = createApp(deps);
 
