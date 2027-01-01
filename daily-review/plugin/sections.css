@@ -1,0 +1,38 @@
+.dr-page{padding-block:18px 26px}
+.dr-page h1{font-size:clamp(25px,3.2cqw,33px);margin:2px 0 10px}
+.dr-page .dr-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}
+.dr-page .dr-tabs button{display:flex;flex-wrap:wrap;align-items:center;gap:7px;background:#fffefa;border:1px solid #d7e2da;text-align:left;padding:12px 15px;min-height:55px}
+.dr-page .dr-tabs button[aria-pressed=true]{background:#173f39;color:#fff;border-color:#173f39}
+.dr-page .dr-tally{margin-left:auto;font-size:12px;font-variant-numeric:tabular-nums}
+.dr-page .dr-tag{text-transform:capitalize;letter-spacing:.015em;font:550 11px/1.5 system-ui;border-radius:8px;padding:2px 7px;background:#d6ede1;color:#15523d}
+.dr-page [data-state=partial] .dr-tag{background:#ffedbd;color:#744e12}
+.dr-page :is([data-state=invalid],[data-state=failed],[data-state=missing],[data-state=disabled]) .dr-tag{background:#f9e0d8;color:#803820}
+.dr-page .dr-info{font-size:13px;color:#4d645a;display:flex;flex-wrap:wrap;gap:5px 18px;align-items:baseline;margin-top:12px}
+.dr-page .dr-info strong,.dr-page .dr-unavailable{color:#865126}
+.dr-page summary{display:list-item;cursor:pointer;color:#155d52;font-weight:650}
+.dr-page .dr-gaps[open]{flex-basis:100%}
+.dr-page .dr-gaps ul{padding-left:20px;max-width:85ch}
+.dr-page .dr-card{margin-top:12px;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+.dr-page .dr-empty{background:var(--paper);padding:36px;border-radius:20px;margin-top:16px}
+.dr-page .dr-card h2{font-size:clamp(18px,2.1cqw,24px);line-height:1.23;letter-spacing:-.022em}
+.dr-page .dr-content,.dr-page .dr-reading{padding:clamp(16px,2.6cqw,27px);min-width:0}
+.dr-page .dr-reading{background:#e5eee7}
+.dr-page .dr-media{display:flex;align-items:center;justify-content:center;padding:0}
+.dr-page .dr-media img{max-height:53vh;object-fit:contain}
+.dr-page .dr-kind,.dr-page .dr-byline{font:500 13px/1.4 system-ui;color:#49675d;margin:8px 0}
+.dr-page .dr-kind{font-size:12px}
+.dr-page .dr-context,.dr-page .dr-context p{white-space:pre-line;font-size:15px;line-height:1.5}
+.dr-page .dr-context p{margin:10px 0}
+.dr-page .dr-body{max-height:33vh;overflow:auto}
+.dr-page .dr-context summary{font-size:14px}
+.dr-page .dr-content .dr-prompt{font-size:19px;margin-top:0}
+.dr-page .dr-strip button{min-height:38px}
+@container(max-width:740px){
+ .dr-page .dr-card{grid-template-columns:minmax(0,1fr)}
+ .dr-page .dr-tabs{gap:4px}
+ .dr-page .dr-tabs button{padding:9px 5px;font-size:clamp(11px,3.45cqw,14px);flex-direction:column;justify-content:center;gap:4px}
+ .dr-page .dr-tally{margin:0}
+ .dr-page .dr-media img{max-height:26svh}
+ .dr-page .dr-info{font-size:12px;gap:4px 12px}
+ .dr-page .dr-content .dr-prompt{font-size:16px}
+}

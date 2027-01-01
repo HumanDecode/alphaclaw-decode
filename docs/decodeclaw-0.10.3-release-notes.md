@@ -8,3 +8,5 @@
 ## Rollback
 
 Before boot, snapshot the stopped database (including WAL), config, provider accounts, shared references, environment and gog configuration/keyring. Retain the old binary separately: container-local backups do not survive image replacement. Restore the previous template and matching verified state together before startup. Do not restore config alone over a migrated database. Check installed versions, gateway health, permissions and disabled integrations before resuming work.
+
+Known risk: the binary is container-local. A fresh image without gog downloads it from GitHub on startup. If that fails on a fresh container, AlphaClaw can start without gog. A restart with an existing matching binary skips the download. Check gog independently of Gateway health.

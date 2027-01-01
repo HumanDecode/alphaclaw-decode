@@ -1,0 +1,30 @@
+{
+  "id": "daily-review",
+  "name": "Daily Review",
+  "description": "Private review of saved items",
+  "activation": {
+    "onStartup": true
+  },
+  "uiCapabilities": [
+    "page",
+    "navigation"
+  ],
+  "controlUi": {
+    "entry": "dist/control-ui/8a319ca6cbeb889dd518127bcc7de71e37e59612443683e4dd2b4d2d595a7d82/index.js",
+    "styles": [
+      "dist/control-ui/8a319ca6cbeb889dd518127bcc7de71e37e59612443683e4dd2b4d2d595a7d82/index.css"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "directory": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "directory"
+    ]
+  }
+}
