@@ -1118,3 +1118,34 @@ describe("server/routes/system", () => {
     ]);
   });
 });
+
+describe("General > Features: memory embeddings", () => {
+  it("follows the managed file ref, not the filtered Envars list", async () => {
+    const fs = require("node:fs");
+    const dir = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "emb-"));
+    onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const path = dir + "/shared.json";
+    fs.writeFileSync(path, JSON.stringify({ openai: "fixture-only" }), { mode: 0o600 });
+    const deps = createSystemDeps();
+    deps.fs.readFileSync.mockReturnValue(JSON.stringify({
+      secrets: { providers: { hdpreview: { source: "file", mode: "json", path } } },
+      memory: { search: { provider: "openai", remote: {
+        apiKey: { source: "file", provider: "hdpreview", id: "/openai" },
+      } } },
+    }));
+    const app = createApp(deps);
+    const res = await request(app).get("/api/env");
+    expect(res.body.embeddings).toEqual({ active: true, provider: "openai" });
+    expect(res.text).not.toContain("fixture-only");
+    fs.unlinkSync(path);
+    expect((await request(app).get("/api/env")).body.embeddings.active).toBe(false);
+  });
+  it("recognizes no provider, legacy keys and the main-agent override", async () => {
+    const { embeddingStatus } = require("../../lib/server/embedding-status");
+    expect((await embeddingStatus({}, {})).active).toBe(false);
+    const env = { GEMINI_API_KEY: "fixture" };
+    expect(await embeddingStatus({}, env)).toEqual({ active: true, provider: "google" });
+    const config = { agents: { entries: { main: { memory: { search: { enabled: false } } } } } };
+    expect((await embeddingStatus(config, env)).active).toBe(false);
+  });
+});

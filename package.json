@@ -1,7 +1,7 @@
 {
   "name": "@chrysb/alphaclaw",
   "version": "0.9.37",
-  "decodeVersion": "0.10.2",
+  "decodeVersion": "0.10.3",
   "publishConfig": {
     "access": "public"
   },
@@ -36,7 +36,7 @@
   "dependencies": {
     "express": "^5.2.1",
     "http-proxy": "^1.18.1",
-    "openclaw": "2026.12.20",
+    "openclaw": "2026.12.26",
     "ws": "^8.19.0"
   },
   "devDependencies": {
