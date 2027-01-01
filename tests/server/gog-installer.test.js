@@ -24,3 +24,25 @@ describe("managed gog replacement", () => {
     expect(fetchArchive).toHaveBeenCalledTimes(3);
   });
 });
+
+it("extracts the release ./gog layout but rejects extra files and symlinks", () => {
+  const { extractGog, failureReason } = require("../../lib/gog-installer");
+  const dir = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "archive-"));
+  onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const packed = dir + "/archive.tgz";
+  const pack = () => execFileSync("tar", ["-czf", packed, "-C", dir + "/src", "."]);
+  fs.mkdirSync(dir + "/src");
+  fs.writeFileSync(dir + "/src/gog", "example");
+  pack();
+  expect(extractGog(packed, dir)).toBe("./gog");
+  expect(fs.readFileSync(dir + "/gog", "utf8")).toBe("example");
+  fs.writeFileSync(dir + "/src/extra", "extra");
+  pack();
+  expect(() => extractGog(packed, dir)).toThrow(/layout/);
+  fs.unlinkSync(dir + "/src/extra");
+  fs.unlinkSync(dir + "/src/gog");
+  fs.symlinkSync("/nonexistent", dir + "/src/gog");
+  pack();
+  expect(() => extractGog(packed, dir)).toThrow(/layout/);
+  expect(failureReason(Error("private string"))).not.toContain("private");
+});

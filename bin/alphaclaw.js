@@ -650,10 +650,11 @@ const ensureGogCliCompatConfigPath = () => {
 ensureGogCliCompatConfigPath();
 
 try {
-  const { version, changed } = require("../lib/gog-installer").ensureGog();
-  console.log("[alphaclaw] gog " + version + (changed ? " installed" : " unchanged"));
-} catch {
-  console.warn("[alphaclaw] gog verification or install failed; existing binary retained");
+  const { version, changed, member } = require("../lib/gog-installer").ensureGog();
+  console.log("[alphaclaw] gog " + version + (changed ? " installed; verified archive member " + member : " unchanged"));
+} catch (error) {
+  const { failureReason } = require("../lib/gog-installer");
+  console.warn("[alphaclaw] gog install failed: " + failureReason(error) + "; existing binary retained");
 }
 
 // ---------------------------------------------------------------------------
