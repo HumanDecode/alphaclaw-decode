@@ -1120,6 +1120,28 @@ describe("server/routes/system", () => {
 });
 
 describe("General > Features: memory embeddings", () => {
+  it("contains a throwing credential resolver without logging sensitive details", async () => {
+    const { embeddingStatus } = require("../../lib/server/embedding-status");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const config = { memory: { search: { provider: "openai", remote: {
+      apiKey: { source: "file", provider: "example", id: "/private-field" },
+    } } } };
+    const resolver = vi.fn(async () => { throw new Error("/private-path fixture-secret"); });
+    expect(await embeddingStatus(config, {}, resolver)).toEqual({ active: false, provider: null });
+    expect(resolver).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledWith("[alphaclaw] Memory embeddings status unavailable: provider lookup failed");
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/private|fixture-secret/);
+  });
+  it("keeps Envars available but fails closed on unreadable config even with a key", async () => {
+    const deps = createSystemDeps();
+    deps.readEnvFile.mockReturnValue([{ key: "OPENAI_API_KEY", value: "fixture-only" }]);
+    deps.fs.readFileSync.mockImplementation(() => { throw new Error("unreadable config"); });
+    const res = await request(createApp(deps)).get("/api/env");
+    expect(res.status).toBe(200);
+    expect(res.body.vars.some((v) => v.key === "OPENAI_API_KEY")).toBe(true);
+    expect(res.body.embeddings).toEqual({ active: false, provider: null });
+  });
   it("follows the managed file ref, not the filtered Envars list", async () => {
     const fs = require("node:fs");
     const dir = fs.mkdtempSync(require("node:path").join(require("node:os").tmpdir(), "emb-"));
