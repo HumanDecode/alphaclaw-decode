@@ -1,187 +1,223 @@
-const label='Daily Review';
+const names={linkedin:'LinkedIn',newsletters:'Newsletter',industry:'Industry'};
+const fixture='dr2-sandbox';
+const el=(tag,cls='',text='')=>{
+ const n=document.createElement(tag);n.className=cls;n.textContent=text;return n
+};
+function button(text,fn,cls=''){
+ const b=el('button',cls,text);b.type='button';b.onclick=fn;return b
+}
+const byline=i=>[...new Set([i.author,i.publisher].filter(Boolean))].join(' · ');
+const topics=[
+ /\b(growth|b2b|demand gen\w*|pipeline|acquisition|conversion|marketing|gtm|go.to.market|revenue|seo)\b/i,
+ /\b(automation|workflows?|agents?|ai|llms?|openclaw|anthropic|openai|claude)\b/i,
+ /\b(founders?|leadership|linkedin|positioning|distribution|experiments?|benchmarks?)\b/i
+];
+function features(i){
+ const words=[i.title,i.topic,i.finding,i.why,i.body?.slice(0,500)].join(' ');
+ const matches=topics.map(re=>re.test(words));
+ const signals=matches.flatMap((yes,n)=>yes?['interest:'+n]:[]);
+ for(const key of ['author','publisher','topic','beat'])if(i[key])signals.push(key+':'+String(i[key]).trim().toLowerCase());
+ return {signals,base:matches.reduce((v,m,n)=>v+(m?[6,5,3][n]:0),0)+
+  ({demand_gen:4,workarounds:3,thought_leadership:2,ai_news:2}[i.beat]||0)+
+  (i.kind==='observed_result'?3:i.kind==='rumor'?-3:0)+(i.verification==='original_opened'?1:0)+
+  (i.freshness==='new'?2:0)-(i.sponsored?5:0)}
+}
+export function rank(sections){
+ const rows=sections.flatMap(s=>s.items.map((item,index)=>({item,stream:s.stream,sample:s.sample,index,...features(item)})));
+ const votes=new Map();
+ for(const r of rows){
+  const vote=r.item.verdict==='yes'?1:r.item.verdict==='no'?-1:0;
+  for(const k of r.signals)votes.set(k,(votes.get(k)||0)+vote)
+ }
+ for(const r of rows){
+  const own=r.item.verdict==='yes'?1:r.item.verdict==='no'?-1:0;
+  const affinity=r.signals.reduce((sum,k)=>sum+Math.sign(votes.get(k)-own)*(k.startsWith('interest:')?1:3),0);
+  r.score=r.base+Math.max(-6,Math.min(6,affinity))
+ }
+ return rows.sort((a,b)=>b.score-a.score||a.index-b.index||a.item.id.localeCompare(b.item.id))
+}
+// Keep a permutation, never story text, identifiers, comments or votes.
+function ordered(data){
+ const ranked=rank(data.sections),ids=data.sections.flatMap(s=>s.items.map(i=>i.id));
+ let hash=0;for(const c of JSON.stringify(ids))hash=(Math.imul(hash,31)+c.charCodeAt(0))>>>0;
+ const key='dr2:'+data.day+':'+hash;
+ try{
+  const old=JSON.parse(sessionStorage.getItem(key));
+  const map=new Map(ranked.map(r=>[r.item.id,r]));
+  if(Array.isArray(old)&&old.length===ids.length&&new Set(old).size===ids.length&&old.every(i=>Number.isInteger(i)&&ids[i]))
+   return old.map(i=>map.get(ids[i]));
+  sessionStorage.setItem(key,JSON.stringify(ranked.map(r=>ids.indexOf(r.item.id))))
+ }catch{}
+ return ranked
+}
 function mount(root,{host,signal}){
- const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e};
- const page=el('section','dr-page');root.replaceChildren(page);
- let rows=[],idx=0,renderId=0,dirty=false,timer,busy=false,alive=true;
- const drafts=new Map();
- const call=(method,args={})=>host.request('daily-review.'+method,args);
- function button(title,action,cls=''){
-  const b=el('button',cls,title);b.type='button';b.onclick=action;return b
+ const page=el('section','dr2'),params=new URLSearchParams(window.location.search);
+ const qa=params.get('drqa');
+ const call=(op,p={})=>host.request('daily-review.'+op,qa===null?p:{...p,fixture:qa});
+ let alive=true,dialog,rows=[],observer;
+ const pending=new Set(),timers=new Set();
+ root.replaceChildren(page);
+ const warn=e=>{if(pending.size){e.preventDefault();e.returnValue=''}};
+ window.addEventListener('beforeunload',warn);
+ function dispose(){
+  alive=false;observer?.disconnect();for(const t of timers)clearTimeout(t);
+  window.removeEventListener('beforeunload',warn);dialog?.close()
  }
- function load(){
-  page.replaceChildren(el('p','dr-note','Loading daily review…'));
-  call('page').then(p=>{if(!p?.allowed)throw Error('Denied');return call('list')}).then(data=>{
-   if(!alive)return;
-   sections=data.sections;day=data.day;
-   select(0);
-  }).catch(()=>{if(alive)page.replaceChildren(el('p','dr-note','Could not load this review.'),button('Retry',load))})
+ signal.addEventListener('abort',dispose,{once:true});
+ const count=el('span','dr-count'),progress=el('progress');
+ progress.setAttribute('aria-label','Rated stories');
+ function totals(){
+  const n=rows.filter(r=>['yes','no'].includes(r.item.verdict)).length;
+  count.textContent=n+' / '+rows.length+' rated';progress.max=rows.length||1;progress.value=n
  }
- const names={linkedin:'LinkedIn',newsletters:'Newsletters',industry:'Industry'};
- const remembered=new Map();
- let sections=[],day,selected=0;
- const stamp=t=>t?t.slice(0,10)+' · '+t.slice(11,16)+' UTC':'Unknown';
- function select(i){
-  selected=i;rows=sections[i].items;
-  idx=remembered.get(i)??Math.max(0,rows.findIndex(x=>!x.verdict));
-  draw();page.scrollTop=0
- }
- function draw(){
-  const n=++renderId,row=rows[idx],section=sections[selected];
-  const current=()=>alive&&renderId===n;
-  remembered.set(selected,idx);
-  clearTimeout(timer);dirty=false;busy=false;
-  const head=el('header','dr-head'),brand=el('div'),count=el('span','dr-count'),meter=el('progress');
-  const total=sections.reduce((t,x)=>t+x.items.length,0);
-  meter.max=Math.max(total,1);meter.setAttribute('aria-label','Items reviewed');
-  brand.append(el('small','dr-eyebrow','STAGING  /  '+day),el('h1','',label));head.append(brand,count);
-  const tabs=el('nav','dr-tabs');tabs.setAttribute('aria-label','Review sections');
-  sections.forEach((s,i)=>{
-   const b=button('',()=>{if(i!==selected)select(i)});
-   b.dataset.stream=s.stream;b.dataset.state=s.status;b.setAttribute('aria-pressed',String(i===selected));
-   b.append(el('strong','',names[s.stream]),el('span','dr-tag',s.status),el('small','dr-tally'));
-   tabs.append(b)
-  });
-  function totals(locked){
-   let reviewed=0;
-   sections.forEach((s,i)=>{
-    const r=s.items.filter(it=>it.verdict).length;reviewed+=r;
-    const b=tabs.children[i];b.disabled=locked;
-    b.querySelector('.dr-tally').textContent=s.items.length?r+' / '+s.items.length:'—'
-   });
-   meter.value=reviewed;count.textContent=reviewed+' / '+total+' reviewed'
-  }
-  const info=el('div','dr-info');
-  if(section.sample)info.append(el('strong','','Sample, not a shortlist'));
-  info.append(el('span','','Covered through: '+stamp(section.through_utc)));
-  if(section.scanned!=null)info.append(el('span','',section.scanned+' scanned'));
-  const gaps=section.gaps.filter(g=>!section.sample||g!=='Sample, not a shortlist');
-  if(gaps.length){
-   const details=el('details','dr-gaps'),list=el('ul');
-   details.append(el('summary','',gaps.length+' coverage '+(gaps.length===1?'note':'notes')));
-   gaps.forEach(g=>list.append(el('li','',g)));details.append(list);info.append(details);
-  }else info.append(el('span','',section.status==='complete'?'No gaps reported':'No gap details supplied'));
-  if(!row){
-   totals(false);
-   const msg={complete:'No items in this completed report.',partial:'Partial report · coverage incomplete.',missing:'Missing report · file not received.',failed:'Collection failed · coverage unknown.',invalid:'Invalid report · file rejected.',disabled:'Collection disabled.'};
-   const box=el('article','dr-empty');box.append(el('h2','',names[section.stream]),el('p','',msg[section.status]),button('Refresh reports',load,'dr-next'));
-   page.replaceChildren(head,meter,tabs,info,box);return
-  }
-  const card=el('article','dr-card'),figure=el('div','dr-reading'),content=el('div','dr-content');
-  const top=el('div','dr-row'),link=el('a','','Original ↗');
-  top.append(el('span','',names[section.stream]+' · '+(idx+1)+' of '+rows.length));
-  if(row.url&&row.url_status==='direct'){link.href=row.url;link.target='_blank';link.rel='noopener noreferrer';link.referrerPolicy='no-referrer';top.append(link)}
-  else top.append(el('span','dr-unavailable','Original link unavailable'));
-  const dates={received:'Received',estimated:'Estimated',updated:'Updated',exact:'Published',day:'Published'};
-  const when=row.published_utc?(dates[row.published_precision]||'Date')+' '+(row.published_utc.length===10?row.published_utc:stamp(row.published_utc)):'Date unknown';
-  const who=[row.author,row.publisher].filter(Boolean).join(' · ');
-  const kinds={announcement:'Announcement',observed_result:'Observed result',opinion:'Opinion',rumor:'Rumor',unclassified:'Not classified'};
-  const meta=el('div','dr-byline',who+' · '+when);
-  const mark=el('div','dr-kind',kinds[row.kind]+(row.sponsored?' · Sponsored':'')+' · '+({original_opened:'Original opened',secondary_only:'Secondary source',not_checked:'Not checked'})[row.verification]);
-  const media=row.media[0];
-  const heading=el('h2','',row.title);
-  const description=el('p','dr-summary',row.finding);
-  const context=el('div','dr-context');
-  if(row.finding!==row.title)context.append(description);
-  if(row.body){
-   const words=el('details','dr-body');
-   words.append(el('summary','',row.body_status==='complete'?'Read full post':'Read captured text'),el('p','',row.body));context.append(words)
-  }
-  for(const [key,title] of [['counter','Counterpoint'],['why','Why it matters'],['question','Question']]){
-   if(row[key]){const p=el('p');p.append(el('b','',title+' · '),document.createTextNode(row[key]));context.append(p)}
-  }
-  if(media){
-   figure.classList.add('dr-media');
-   figure.append(el('small','dr-note','Loading preview…'));
-   const unavailable=()=>figure.replaceChildren(el('span','dr-note','Preview unavailable'));
-   call('preview',{id:row.id}).then(({src})=>{
-    if(!current())return;
-    if(!src?.startsWith('data:image/jpeg;base64,'))throw Error();
-    const img=el('img');img.alt=media.alt||'Saved preview';img.onerror=unavailable;img.src=src;figure.replaceChildren(img)
-   }).catch(()=>{if(current())unavailable()});
-   content.append(top,meta,heading,mark,context);
-  }else{
-   figure.append(top,meta,heading,mark,context);
-   content.append(el('h2','dr-prompt','Worth following up?'));
-  }
-  const buttons=el('div','dr-choices'),reason=el('textarea'),status=el('div','dr-status'),actions=el('div','dr-actions');
-  const reasonLabel=el('label','dr-label','Reason · optional');
-  reason.rows=2;reason.maxLength=2000;reason.placeholder='Type or dictate a reason…';
-  reason.value=drafts.get(row.id)??row.reason??'';reasonLabel.append(reason);
-  status.setAttribute('role','status');status.setAttribute('aria-live','polite');
-  const prev=button('← Back',()=>move(idx-1)),next=button('',()=>move((idx+1)%rows.length),'dr-next');
-  const jump=button('Next unanswered',()=>{for(let i=1;i<=rows.length;i++){let k=(idx+i)%rows.length;if(!rows[k].verdict)return move(k)}});
-  const nav=el('nav','dr-nav');nav.append(prev,jump,next);
-  const choice={};let verdict=row.verdict,conflict=false;
-  for(const value of ['yes','no','maybe']){
-   const b=button(value[0].toUpperCase()+value.slice(1),()=>{verdict=value;dirty=true;save()},'dr-'+value);
-   choice[value]=b;buttons.append(b)
-  }
-  function controls(){
-   const done=rows.filter(r=>r.verdict).length;
-   for(const [v,b] of Object.entries(choice)){b.disabled=busy||conflict;b.setAttribute('aria-pressed',String(v===verdict))}
-   const locked=busy||conflict||(dirty&&!!verdict);
-   totals(locked);prev.disabled=locked||idx===0;next.disabled=locked;
-   jump.disabled=locked;jump.hidden=done===rows.length||(!row.verdict&&done===rows.length-1);
-   updateStrip();next.textContent=(row.verdict?'Next':'Skip')+(idx===rows.length-1?' · first ↻':' →');
-  }
-  function move(k){
-   if(k===idx||busy||conflict||k<0||k>=rows.length)return;
-   if(dirty&&verdict)return;
-   idx=k;draw();page.scrollTop=0
-  }
-  function message(s,error=false){status.textContent=s;status.classList.toggle('dr-error',error);actions.replaceChildren();controls()}
-  async function save(){
-   clearTimeout(timer);if(!current()||busy||!verdict||conflict)return;
-   busy=true;const value=reason.value;
-   message('Saving…');
+ function image(item){
+  const box=el('div','dr-image'),img=el('img');
+  img.alt=item.media[0].alt||'Saved story image';box.append(img);
+  const failed=()=>box.replaceChildren(el('small','','Preview unavailable'));
+  img.onerror=failed;
+  box.fetchPreview=async()=>{
+   if(box.started)return;box.started=true;
    try{
-    const result=await call('save',{id:row.id,verdict,reason:value,revision:row.revision});
-    if(!current())return;
-    busy=false;
-    if(result.error==='conflict'){
-     conflict=true;message('Changed elsewhere. Your draft has not been saved.',true);
-     actions.append(button('Use saved answer',()=>{Object.assign(row,result.current);drafts.delete(row.id);draw()}),
-       button('Keep my edit',()=>{Object.assign(row,result.current);conflict=false;save()}));return
+    const {src}=await call('preview',{id:item.id});
+    if(!src?.startsWith('data:image/jpeg;base64,'))throw Error();
+    if(alive)img.src=src
+   }catch{failed()}
+  };
+  if(observer)observer.observe(box);else box.fetchPreview();
+  return box
+ }
+ function detail(r,trigger,picture){
+  if(dialog)return;
+  const i=r.item,top=page.scrollTop;
+  const d=dialog=el('dialog','dr-detail'),body=el('div','dr-story');
+  const back=button('← Back',()=>d.close(),'dr-back');
+  d.setAttribute('aria-label','Story details');
+  d.onclose=()=>{
+   d.remove();dialog=null;
+   if(alive){trigger.focus({preventScroll:true});page.scrollTop=top}
+  };
+  const bar=el('div','dr-bar');bar.append(back,el('small','',names[r.stream]));
+  const link=el('a','','Original source ↗');
+  if(i.url&&i.url_status==='direct'){
+   link.href=i.url;link.rel='noopener noreferrer';link.target='_blank';link.referrerPolicy='no-referrer';bar.append(link)
+  }else bar.append(el('small','','Original link unavailable'));
+  body.append(el('h2','',i.title),el('p','dr-meta',[byline(i),i.published_utc?.slice(0,10)].filter(Boolean).join(' · ')));
+  if(picture){const large=image(i);large.fetchPreview();body.append(large)}
+  const used=new Set([i.title]);
+  for(const [value,k] of [[i.finding,''],[i.body,i.body_status==='complete'?'':'Captured text'],[i.why,'Why it matters'],[i.counter,'Counterpoint'],[i.question,'Question'],[i.kind_note,'Source note']]){
+   if(!value||used.has(value))continue;
+   used.add(value);if(k)body.append(el('h3','',k));body.append(el('p','',value))
+  }
+  if(!i.body)body.append(el('small','',i.url?'Summary only. Open the original for more.':'This is all the text captured.'));
+  d.append(bar,body);page.append(d);d.showModal();back.focus({preventScroll:true})
+ }
+ function card(r){
+  const i=r.item,article=el('article','dr-item'),read=button('',()=>detail(r,read,picture),'dr-open');
+  article.dataset.stream=r.stream;
+  const top=el('span','dr-meta'),picture=i.media.length?image(i):null;
+  top.append(el('span','dr-tag',names[r.stream]),el('span','dr-by',byline(i)));
+  const snippet=[i.finding,i.body,i.why].find(t=>t&&t!==i.title);
+  read.append(top,el('span','dr-title',i.title));
+  if(snippet)read.append(el('span','dr-snippet',snippet.slice(0,420)));
+  if(r.sample||i.sponsored||i.kind==='rumor')read.append(el('small','dr-note',[r.sample?'Sample, not a shortlist':'',i.sponsored?'Sponsored':'',i.kind==='rumor'?'Unconfirmed':''].filter(Boolean).join(' · ')));
+  if(picture)read.append(picture);
+  const controls=el('div','dr-controls'),comment=el('textarea'),status=el('small','dr-status'),actions=el('div','dr-actions');
+  const note=button('',()=>{
+   comment.hidden=!comment.hidden;note.setAttribute('aria-expanded',String(!comment.hidden));
+   if(!comment.hidden)comment.focus()
+  },'dr-comment');
+  comment.rows=3;comment.maxLength=2000;comment.hidden=true;comment.value=i.reason||'';
+  comment.placeholder='Type or dictate a comment…';comment.setAttribute('aria-label','Optional comment');
+  note.setAttribute('aria-expanded','false');status.setAttribute('role','status');
+  const buttons={};
+  let choice=i.verdict,timer,inFlight=false,conflict=false;
+  for(const v of ['yes','no']){
+   buttons[v]=button(v==='yes'?'✓ Yes':'✕ No',()=>{choice=v;save()},'dr-'+v);
+   controls.append(buttons[v])
+  }
+  function show(msg,error=false){
+   for(const [v,b] of Object.entries(buttons)){
+    b.setAttribute('aria-pressed',String(v===choice));b.disabled=conflict
+   }
+   note.textContent=comment.value.trim()?'Comment •':'Comment';
+   status.textContent=msg;status.classList.toggle('dr-error',error);actions.replaceChildren()
+  }
+  function clear(){clearTimeout(timer);timers.delete(timer)}
+  function revert(){
+   choice=i.verdict;comment.value=i.reason||'';conflict=false;pending.delete(i.id);totals();
+   show(choice==='maybe'?'Previous response kept':choice?'Saved':'')
+  }
+  async function save(){
+   clear();if(!alive||conflict)return;
+   if(!['yes','no'].includes(choice)){
+    if(comment.value.trim()!==(i.reason||'')){pending.add(i.id);show('Choose Yes or No to save this comment.')}
+    else revert();
+    return
+   }
+   pending.add(i.id);show('Saving…');if(inFlight)return;
+   const verdict=choice,reason=comment.value;
+   inFlight=true;
+   try{
+    const ret=await call('save',{id:i.id,verdict,reason,revision:i.revision});
+    inFlight=false;if(!alive)return;
+    if(ret.error==='conflict'){
+     conflict=true;show('Changed elsewhere. This edit is not saved.',true);
+     actions.append(button('Use saved',()=>{Object.assign(i,ret.current);revert()}),
+      button('Keep mine',()=>{Object.assign(i,ret.current);conflict=false;save()}));return
     }
-    if(!result.current)throw Error();
-    Object.assign(row,result.current);
-    if(reason.value!==value){dirty=true;save();return}
-    dirty=false;drafts.delete(row.id);message('Saved ✓');
+    if(!ret.current)throw Error();
+    Object.assign(i,ret.current);totals();
+    if(choice!==verdict||comment.value!==reason)return save();
+    pending.delete(i.id);show('Saved')
    }catch{
-    if(!current())return;
-    busy=false;dirty=true;message('Not saved. Check your connection and retry.',true);
-    actions.append(button('Retry',save),button('Discard edit',()=>{drafts.delete(row.id);draw()}))
+    inFlight=false;if(!alive)return;
+    show('Not saved. Check your connection.',true);
+    actions.append(button('Retry',save),button('Discard edit',revert))
    }
   }
-  reason.oninput=()=>{
-   drafts.set(row.id,reason.value);dirty=true;clearTimeout(timer);
-   if(conflict||busy)return;
-   if(verdict){message('Saving…');timer=setTimeout(save,420)}
-   else message('Choose an answer to save this note.')
+  comment.oninput=()=>{
+   if(conflict)return;
+   pending.add(i.id);clear();
+   if(!['yes','no'].includes(choice))return save();
+   show('Saving…');timer=setTimeout(save,350);timers.add(timer)
   };
-  reason.onchange=()=>{if(dirty&&verdict&&!busy&&!conflict)save()};
-  content.append(buttons,reasonLabel,status,actions,nav);card.append(figure,content);
-  const strip=el('div','dr-strip');strip.setAttribute('aria-label','Go to item');
-  rows.forEach((item,i)=>{
-   const b=button(String(i+1),()=>move(i));b.title='Item '+(i+1);b.setAttribute('aria-label',b.title);
-   if(idx===i)b.setAttribute('aria-current','step');
-   strip.append(b)
-  });
-  page.replaceChildren(head,meter,tabs,info,card,strip);
-  const updateStrip=()=>[...strip.children].forEach((b,i)=>{
-   b.dataset.done=String(!!rows[i].verdict);b.disabled=busy||conflict||(dirty&&!!verdict)
-  });
-
-  message(row.verdict?'Saved ✓':reason.value?'Choose an answer to save this note.':'Unanswered · skip leaves it open');
+  comment.onblur=()=>{if(pending.has(i.id)&&!conflict)save()};
+  controls.append(note);article.append(read,controls,comment,status,actions);revert();return article
  }
- function warn(e){if(busy||dirty){e.preventDefault();e.returnValue=''}}
- window.addEventListener('beforeunload',warn);
- const dispose=()=>{alive=false;clearTimeout(timer);window.removeEventListener('beforeunload',warn)};
- signal.addEventListener('abort',dispose,{once:true});load();
- return {dispose}
+ async function load(){
+  page.replaceChildren(el('p','','Loading stories…'));
+  try{
+   if(qa!==null&&qa!==fixture)throw Error();
+   const access=await call('page');if(!access.allowed||!!access.fixture!==(qa!==null))throw Error();
+   const data=await call('list');if(!alive)return;
+   rows=ordered(data);totals();
+   const head=el('header','dr-head'),title=el('div');
+   title.append(el('small','dr-date',data.day),el('h1','','Daily Review'));
+   head.append(title,count);
+   const info=el('details','dr-info');
+   info.append(el('summary','','For you · '+rows.length+' stories · Coverage & ranking'),
+    el('p','','Ranked for growth, AI workflows and positioning, with source evidence and your ratings on related stories. Order stays fixed in this tab.'));
+   for(const s of data.sections)info.append(el('p','',[names[s.stream],s.status,s.items.length+' stories',s.through_utc?'Through '+s.through_utc:'Coverage unknown',...s.gaps].join(' · ')));
+   const list=el('div','dr-feed');
+   if(typeof IntersectionObserver!=='undefined')observer=new IntersectionObserver(entries=>{
+    for(const e of entries)if(e.isIntersecting){observer.unobserve(e.target);e.target.fetchPreview()}
+   },{root:page,rootMargin:'500px'});
+   page.replaceChildren(head,progress,info);
+   if(qa)page.append(el('strong','','SANDBOX · Synthetic stories only'),button('Clear sandbox',async()=>{
+    if(pending.size)return;
+    const result=await call('reset');if(result.cleared){observer?.disconnect();load()}
+   }));
+   const gaps=data.sections.filter(s=>s.status!=='complete');
+   if(gaps.length)page.append(el('small','dr-alert',gaps.map(s=>names[s.stream]+': '+s.status).join(' · ')));
+   for(const r of rows)list.append(card(r));
+   if(!rows.length)list.append(el('p','',gaps.length?'Coverage incomplete. See details above.':'No stories in this completed report.'));
+   page.append(list)
+  }catch{if(alive)page.replaceChildren(el('p','','Could not load this review.'),button('Retry',load))}
+ }
+ load();return {dispose}
 }
 export default {id:'daily-review',activate(host){
- const p=host.ui.registerPage({id:'review',label,mount});
- const nav=host.ui.registerNavigation({id:'review',label,page:{id:'review'},icon:'📋',defaultVisible:true,order:15});
+ const p=host.ui.registerPage({id:'review',label:'Daily Review',mount});
+ const nav=host.ui.registerNavigation({id:'review',label:'Daily Review',page:{id:'review'},icon:'📋',defaultVisible:true,order:15});
  return ()=>{nav();p()}
 }};

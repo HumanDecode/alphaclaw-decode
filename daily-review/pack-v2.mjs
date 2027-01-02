@@ -1,0 +1,11 @@
+import fs from 'node:fs';
+import {createHash} from 'node:crypto';
+const digest=createHash('sha256');
+for(const ext of ['js','css'])digest.update(fs.readFileSync('plugin/view.'+ext));
+const entry='dist/control-ui/'+digest.digest('hex');
+fs.mkdirSync('plugin/'+entry,{recursive:true});
+for(const ext of ['js','css'])fs.copyFileSync('plugin/view.'+ext,'plugin/'+entry+'/index.'+ext);
+const path='plugin/openclaw.plugin.json',cfg=JSON.parse(fs.readFileSync(path));
+cfg.controlUi={entry:entry+'/index.js',styles:[entry+'/index.css']};
+fs.writeFileSync(path,JSON.stringify(cfg,null,2)+'\n');
+console.log(entry);

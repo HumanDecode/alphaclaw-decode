@@ -10,9 +10,9 @@
     "navigation"
   ],
   "controlUi": {
-    "entry": "dist/control-ui/8a319ca6cbeb889dd518127bcc7de71e37e59612443683e4dd2b4d2d595a7d82/index.js",
+    "entry": "dist/control-ui/df05c843f06608f035d5662372e3aa09c15d70637a6cc2d3982cf000704a8227/index.js",
     "styles": [
-      "dist/control-ui/8a319ca6cbeb889dd518127bcc7de71e37e59612443683e4dd2b4d2d595a7d82/index.css"
+      "dist/control-ui/df05c843f06608f035d5662372e3aa09c15d70637a6cc2d3982cf000704a8227/index.css"
     ]
   },
   "configSchema": {

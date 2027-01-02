@@ -37,19 +37,19 @@ function report(root,stream,cfg){
   return {...data,sample:stream==='newsletters'&&data.run_id===cfg.newsletterSample};
  }catch{return empty('invalid','Report rejected. Check the latest JSON file and item IDs.')}
 }
-export function openStore(root){
+export function openStore(root,sandbox=false){
  root=realpathSync(root);
  const path=join(root,'feedback.sqlite');
  // Keep a single feedback DB. An import changes only the source directory.
  const marker=join(root,'..','private.enabled');
- const active=process.env.RAILWAY_ENVIRONMENT_ID==='8fdba460-45c5-46f4-a103-57bcd981289a'
+ const active=!sandbox&&process.env.RAILWAY_ENVIRONMENT_ID==='8fdba460-45c5-46f4-a103-57bcd981289a'
    && existsSync(marker)&&realpathSync(marker)===marker&&readFileSync(marker,'utf8')==='verified';
  const sourcesDir=active?join(root,'..','..','.daily-review-private','sources'):join(root,'sources');
  if(realpathSync(sourcesDir)!==sourcesDir)throw Error('Unsafe sources');
  root=sourcesDir;
  const cfg=JSON.parse(read(root,'sample-config.json'));
  if(existsSync(path)&&realpathSync(path)!==path)throw Error('Invalid feedback path');
- const db=new DatabaseSync(path);
+ const db=new DatabaseSync(sandbox?':memory:':path);
  db.exec(`PRAGMA busy_timeout=2000;PRAGMA foreign_keys=ON;PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS feedback (
  format TEXT NOT NULL DEFAULT 'daily-review-feedback/1',feedback_id TEXT PRIMARY KEY NOT NULL,
